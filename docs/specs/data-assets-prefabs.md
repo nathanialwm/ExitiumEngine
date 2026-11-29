@@ -995,6 +995,79 @@ That makes **24 tools** (12 data, 11 prefab, 1 content) once CH4 lands. #206 and
 - Acceptance criteria:
   - [ ] The PR adds `content_manifest` to the editor-mcp-mvp.md tool table and moves its count from 23 to 24; the parity test lists `content_manifest`; `data_get` and `prefab_get` return `content_hash` for a `Ready` entry and omit it for a `Waiting` one; `content_manifest` with `remote` returns the `ContentMismatch` list.
 
+### Node-id reuse warning (open question 11; follow-up, not in the MVP chain)
+
+Amendment for issue #209. Node ids are stored and kept, but `write_prefab` gives a **new** node an id derived from its `Name`, and it avoids a collision only with the ids of the same save. A save that deletes the node `weapon` and adds a new node named "Weapon" therefore hands `weapon` to the new node. Every variant, container record patch or scene instance patch that names `weapon` then lands on the new node, and **no stale entry is raised**, because the id still resolves. A save that only deletes the node is visible later (each dependent gets `MissingNode` stale entries on its next resolve), but only after the file is written. The MVP accepts the reuse (open question 11); this section adds a warning at save time so an agent hears about it while it can still act. It is not needed by the MVP prefab lanes, and NW1 and NW2 below start after SV3d and DP8 and are not part of the 42-PR chain.
+
+**The warning.** `prefab_save`, for a root prefab or a variant target, returns one warning, `SceneWarning::NamedNodesRemoved`, when the save loses a node that a loaded dependent names. The save is written either way: the warning never blocks it, `drop_stale` does not hide it, and there is no flag that turns it into an error. The variant is additive and is not in #205's list; NW1 adds it.
+
+```rust
+pub struct NamedNodesRemoved { pub prefab: Guid, pub nodes: Vec<RemovedNode>, pub omitted: u32 }                    // sorted by node id, at most 64
+pub struct RemovedNode { pub node: Box<str>, pub reused: bool, pub named_by: Vec<NodeNamer>, pub omitted: u32 }     // sorted by (kind, prefab, id), at most 32
+pub struct NodeNamer { pub prefab: Guid, pub kind: NamerKind, pub id: Box<str>, pub entries: u32 }
+pub enum NamerKind { Variant, Container }
+```
+
+`node` is the flat id in the saved prefab (`weapon`, `shield.rim`). `id` is the same node as the naming file writes it, and `entries` counts the entries in that file that address it. `omitted` counts what the two caps cut off. The facade does not re-export these types: the editor reads them through `exitium_scene`, and a game has no use for them.
+
+**Which nodes.** `old` is the target's resolved node ids before the save (`PrefabStore::get`) and `new` is the same list after the write and load. A node is reported when it is in `old` and either
+
+- is **not in `new`** (removed; `reused: false`), or
+- is **in `new` too, but its id was assigned by the writer to a node that had none** (`reused: true`). A node that is kept never loses its id, and the writer never gives a kept id away, so a fresh node that holds an id of `old` is a replacement. A dotted id counts as fresh when its first segment is, so a nested record replaced by a new record with the same id (`shield`) reports `shield` and everything below it that `new` still has (`shield.rim`).
+
+The write result lists the ids the writer assigned (`fresh`), which NW1 adds to the result of `write_prefab` and `write_prefab_variant`. A save of a new asset has no `old`, and a save that loses and replaces nothing ends after the set comparison, which is linear in the target's node count.
+
+**Which dependents.** The store walks the base and nesting reverse indexes from the target (the walk of `dependents`): variants of the target, variants of those, containers that nest the target or a variant of it, and their variants and containers. A prefab reached by two paths (two records, a diamond) is checked once per path. Each is read from the `PrefabSource` the store holds (the last good parse), whatever its state.
+
+**What counts as naming a node.** An entry in a dependent's **own file** that addresses the node, as that file writes it:
+
+| Dependent | Addresses the node as | Entries that count |
+|---|---|---|
+| A variant of the target, or of a variant of it | `n` (a base edge keeps the id) | an `overrides` entry with `node`, a `removed` item, an `added` record (instance records too) whose `parent` is the node, and a stale entry kept for the node |
+| A container record whose asset is the target or a variant of it | `n` (a record's patch is nested-local) | the same list, from the record's patch (`overrides`, `removed`) |
+| A variant of a container, or a record of an outer container nesting that container, through record `r` | `r.n` (a nesting edge prefixes the record id once the id is addressed from the container's file level) | the same list |
+
+**Limits.**
+
+- **Loaded dependents only.** A prefab that is not in the `PrefabStore` (never requested, or its first load failed, so there is no source) is not seen. With the default `DataSettings.preload` the editor has every project prefab loaded, so the blind spots are a failed first load and a project that turned `preload` off.
+- **Scenes are never checked**, loaded or not. An instance patch in a scene exists only as text on disk or as a live diff against the origin, and the store does not hold it. The editor's result adds `scenes_unchecked: Vec<Guid>`, the scene files that name the saved asset (`edit::find_references`, bounded by `max_text_bytes`), only when `nodes` is not empty, so the agent knows where else to look.
+- **Labels inside entity-valued fields are not scanned.** They become placeholders at resolve and the store does not keep which node they named. A deleted id there turns stale on the next resolve (`UnknownLabel`), but a reused one retargets without a signal. This stays a documented residue of the MVP choice.
+- **An edit outside `prefab_save`** (a file changed by hand, a git checkout) gets no warning; its dependents show stale entries on the next load.
+- **It warns about ids, not intent.** A rename that really meant "the new node takes over" is reported as `reused: true`. The cost of that false positive is one line of output.
+- The caps are 64 nodes and 32 namers per node; the counts above them are in `omitted`.
+
+**Cost.** One pass over each dependent's patch entries with one hash lookup per entry against the set of lost ids, so `O(entries)`, and nothing at all when no id is lost. Budget `exitium_scene/prefab/named_nodes/1000_variants` (1,000 variants of one prefab, 20 patch entries each, 10 lost ids): at most 3 ms. It runs once per `prefab_save`, never on a load or a frame.
+
+**Surface.** No new tool: `prefab_save`'s result gains the warning (a reflected struct, so the schema is derived) and `scenes_unchecked`. The tool count stays 23 (24 with CH4). The Prefab panel shows the warning in the save result with a link to `prefab_find_references`. The warning is returned, not logged, so an agent that only reads results sees it.
+
+**Tests.**
+
+- **Fixture.** Prefab `P` with the nodes `root` and `weapon` and a nested record `shield` of prefab `S` (which has `rim`); a variant `V` of `P` overriding `weapon`; `V2`, a variant of `V`, overriding `weapon`; a container `C` that nests `P` as `r` with a record patch on `weapon`; `CV`, a variant of `C`, overriding `r.weapon`. All loaded.
+- **Removed.** Save `P` without `weapon`: one warning, one node, `reused: false`, and `named_by` is exactly `V` as `weapon`, `V2` as `weapon`, `C` as `weapon` and `CV` as `r.weapon`, in that order, with their `entries` counts.
+- **Reused.** Delete `weapon` and add a new entity named "Weapon": `reused: true`, the same `named_by`; and after the load the override of `V` applies to the new node with **no stale entry**, which pins the hazard and shows the warning is the only signal. A nested record `shield` replaced by a new record with the same id reports `shield` and `shield.rim` as reused.
+- **Silent cases.** A removed node that no dependent names gives no warning; a save that loses nothing gives none and **does not walk the dependents** (a counter, not a timing); a new asset gives none; a dependent whose entries name another node gives none.
+- **Variant target.** `V` removes its own added node `helmet` and adds a new one named "Helmet", and `V2` names `helmet`: `reused: true`. A save of `V` that removes a base node (it writes `removed`) which `V2` names: reported, `reused: false`.
+- **Limits.** A prefab file that was never loaded is not reported, and the editor result lists the scene that places `P` in `scenes_unchecked`; a dependent whose reload failed after a good load is still seen through its last good source; an `@weapon` inside an entity-valued override is not counted (pinned); 65 lost named nodes give 64 and `omitted: 1`, and 33 namers of one node give 32 and `omitted: 1`.
+- **Order and effect.** The result is sorted as stated, identical across two runs and across a shuffled load order of the dependents; the file is written and loaded whether or not the warning fires, and each dependent still re-resolves with its usual stale entries.
+- **Benchmark.** `named_nodes/1000_variants` meets its budget.
+
+**Alternative for open question 11.** Make the writer treat every id of `old` as taken, so a new node gets `weapon_2` and reuse cannot happen through name derivation. Not chosen: it changes ids on every delete-and-recreate, does nothing for an id the caller sets itself, and gives no signal for a removed node. The warning covers the removal too.
+
+**Follow-up issues** (outside the 26 above and outside the MVP chain; the architect files them `status:needs-approval` when asked, each updates its crate's `CLAUDE.md`).
+
+**NW1. `feat(scene): NamedNodesRemoved warning for prefab saves`** (about 400 lines). Blocked by `<intake-2>`, SV3d.
+- Footprint: Edits `crates/exitium_scene/`; Governs none; Hotspots none; New crate edges none.
+- Adds `prefab/names.rs` (the three types, the dependents walk with the id path of each edge, the per-file entry index, the caps), the `fresh` list in the results of `write_prefab` and `write_prefab_variant`, `SceneWarning::NamedNodesRemoved`, and the `named_nodes/1000_variants` benchmark.
+- Acceptance criteria:
+  - [ ] The "Removed", "Reused", "Silent cases", "Variant target", the store-side "Limits" and "Order and effect" tests above, on a fixture that matches the one named there.
+  - [ ] `named_nodes/1000_variants` meets its budget; no `unsafe`; no new dependency; wasm32 build passes.
+
+**NW2. `feat(editor): prefab_save returns the node warning and scenes_unchecked`** (about 150 lines). Blocked by NW1, DP8.
+- Footprint: Edits `crates/exitium_editor/`; Governs none; Hotspots none; New crate edges none.
+- Adds the warning to the result of `prefab_save` and `scenes_unchecked` (from `edit::find_references`, only when `nodes` is not empty), and the schema entries derived from the reflected result.
+- Acceptance criteria:
+  - [ ] A `prefab_save` that deletes a named node returns the warning and lists the scene that places the prefab in `scenes_unchecked`; one that loses nothing returns neither; the save is written in both cases; the parity test is unchanged (no new tool).
+
 ### Threading
 
 All mutation happens on the main thread: the glue systems in `First`, and the editor's command drain. `DataStore` and `PrefabStore` are `Send + Sync` (`Box<dyn Reflect>` and `Arc<ResolvedPrefab>` are), so any number of systems may read them in parallel through `Res`, and the parallel executor needs no lock. A system sees one version of an asset for a whole frame, because the swap only happens in `First`. Parsing and resolving are done inline: the budgets below keep a reload frame under SP4's 20 ms cap. There is no worker thread in either crate. A `ResolvedPrefab` is immutable once built and is shared through `Arc`, so a reload replaces the pointer and never changes a prefab a system is reading. No `unsafe`.
@@ -1020,7 +1093,7 @@ The data and scene crates have no `exitium_command` edge (D2, D16). Each row is 
 | `PrefabStore::list`, `get` | `prefab_list`, `prefab_get` | Query. `prefab_get` returns the records (instance records with their asset and patch), the flat resolved nodes, nested roots, patch, warnings, stale entries and, with an `entity` argument naming a live instance, **the instance's overrides** (the `Overrides::diff` result per node, nested nodes included, element ops shown as ops; this is what the editor shows as override dots). |
 | `instantiate_prefab` | `prefab_instantiate` | Command. Undo despawns the instance. Optional parent (a node of a subtree being edited makes a nested prefab), root components and `scene`. |
 | `render_root`, `render_variant`, `write_atomic`, `register_asset`, `PrefabStore::load_text` | `prefab_create` | Command. Optional `base` makes a variant. Writes the file first. Undo: `PrefabEdit` (`remove_asset`). Refused in Play. |
-| `write_prefab`, `write_prefab_variant`, `native::write_atomic`, `note_own_write` | `prefab_save` | Command, **no undo**. Arg `drop_stale`. Nested instances below the root are written as nested records. Refused in Play. |
+| `write_prefab`, `write_prefab_variant`, `native::write_atomic`, `note_own_write` | `prefab_save` | Command, **no undo**. Arg `drop_stale`. Nested instances below the root are written as nested records. Refused in Play. Follow-up NW2 adds to its result the `NamedNodesRemoved` warning and `scenes_unchecked` ("Node-id reuse warning"). |
 | `Overrides::remove` / `remove_element` on an instance's patch (live: restore the base value) | `prefab_revert_override` | Command. Entity, component, optional field path, optional `key` (revert one list or map element). Undo: the previous value. Refused on a nested root (`NestedInInstance`). |
 | `unpack` | `prefab_unpack` | Command. `recursive` (default false). Reports `dropped_stale`. Undo restores the components. |
 | `PrefabStore::flatten` | `prefab_flatten` | Command. A prefab **variant** becomes a root prefab; `deep` also unlinks nested prefabs. Writes the file first. Undo: `PrefabEdit`. Refused in Play. |
@@ -1061,6 +1134,7 @@ Budgets are targets on the reference desktop and on the min-spec profile (4 core
 | `exitium_scene/prefab/resolve_nested/3_levels_100_nodes` (splice, id prefix, placeholder rebase) | at most 250 µs |
 | `exitium_scene/prefab/reresolve/1000_variants` (one base changes) | at most 40 ms |
 | `exitium_scene/prefab/reresolve/1000_containers` (one nested prefab changes, 20-node containers) | at most 120 ms |
+| `exitium_scene/prefab/named_nodes/1000_variants` (10 lost ids, 20 patch entries per variant; follow-up NW1) | at most 3 ms |
 | `exitium_scene/prefab/spawn/5_nodes_15_components` | at most 20 µs (see the basis below) |
 | `exitium_scene/prefab/spawn/1000_instances` | at most 25 ms |
 | `exitium_scene/prefab/spawn/nested_3_levels_30_nodes` | at most 120 µs |
@@ -1135,7 +1209,7 @@ What this spec needs from `Cargo.toml`, `Cargo.lock`, `deny.toml` and `xtask/` (
 
 ## Open questions
 
-Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier drafts are decided (see "Decisions by the owner"). The numbers below are kept. Question 13 was added by the #208 amendment.
+Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier drafts are decided (see "Decisions by the owner"). The numbers below are kept. Question 13 was added by the #208 amendment. The #209 amendment specifies the follow-up part of question 11 only; its recommendation stands.
 
 4. **Rebasing a variant onto another base:** support it, or `flatten` plus re-create? Recommended: not supported. `data_flatten` and `prefab_flatten` exist, so an agent has the path.
 5. **Reparenting a base node in a variant:** support it? Recommended: no. A variant adds, removes and overrides, and cannot move nodes; `prefab_flatten` then edit is the path.
@@ -1144,7 +1218,7 @@ Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier dr
 8. **Typed handles (`DataRef<T>`, `AssetRef<T>`):** wait with SP4's D1 (plain `Guid`), or add a typed handle now? Recommended: wait. It is a facade-level addition later and changes no file format.
 9. **Runtime-defined data types** (reflect open question 9; a type created in the editor with no Rust code): answered here as not in the MVP. Recommended: keep it out; a game's data types are Rust structs with `#[derive(Reflect)]`, which is what an agent writes.
 10. **Stale entries on save (D14).** A variant or instance override (a leaf, or an element op whose text no longer binds) that no longer fits its base is skipped with a warning, **kept, and written back on save**, so nothing is lost; the caller passes `drop_stale` to clean it up. The alternatives are (a) fail the save until the caller passes `drop_stale`, or (b) drop silently. Recommended: the spec as written. It is the only choice that is both safe and does not block saving after a rename, and it applies to data variants, prefab variants, nested records and scene instances alike. Needed before DA1 (the stale entry shape) and SV1a (the file format).
-11. **Node-id reuse.** Variant patches cannot add an id that the base chain used (`IdCollision`, stale), but a **root prefab** save can give a deleted node's id to a new node, and a variant's or container's override for the old node then lands on the new one. Recommended: accept this for the MVP and document it; follow-up #209 makes `prefab_save` return a warning that lists the loaded variants and containers naming a removed node (it sees loaded ones only, not unloaded scenes).
+11. **Node-id reuse.** Variant patches cannot add an id that the base chain used (`IdCollision`, stale), but a **root prefab** save can give a deleted node's id to a new node, and a variant's or container's override for the old node then lands on the new one. Recommended: accept this for the MVP and document it; follow-up #209 makes `prefab_save` return a warning that lists the loaded variants and containers naming a removed node (it sees loaded ones only, not unloaded scenes), specified in "Node-id reuse warning" with issues NW1 and NW2. The alternative of reserving the old ids in the writer is discussed there and not chosen.
 12. **Unkeyed lists.** A list whose item has no `list_key` field is replaced whole, and an element edit to it is a whole-list override. Alternative: a positional fallback (ops by index, valid only while the base length is unchanged, else stale). Recommended: no fallback. A positional op is wrong exactly when the base changes, which is the case ops exist for; add a `list_key` field to the item type instead (one attribute).
 13. **Strength of the content hash (D22).** FNV-1a 64 detects accidents, not a hostile peer. Alternative: a cryptographic hash (`blake3` or `sha2`), which needs a dependency decision (license, wasm, ADR) and gives `CONTENT_HASH_VERSION` 2. Recommended: FNV-1a 64 now. The server is authoritative and never trusts a client's hash (SP16), and the format version leaves the way open. Needed before CH1.
 
@@ -1369,4 +1443,4 @@ These cross-spec edits touch files this PR must not edit. Each is filed as its o
 - **#61:** unchanged.
 - **`CLAUDE.md` files:** DA1 creates `crates/exitium_data/CLAUDE.md`; each scene issue updates `crates/exitium_scene/CLAUDE.md`.
 
-**Follow-ups filed, not in this PR:** a per-entry content hash of resolved data and prefabs for netcode handshakes (#208; specified in "Content hashes" by an amendment, and a prefab's hash covers its flat resolved nodes, so it includes nested content); a `prefab_save` warning that lists loaded variants and containers naming a removed node (open question 11, #209); a native-only default for `DataSettings.preload` (#210; on web it fetches every data asset at start, six requests in flight at a time).
+**Follow-ups filed, not in this PR:** a per-entry content hash of resolved data and prefabs for netcode handshakes (#208; specified in "Content hashes" by an amendment, and a prefab's hash covers its flat resolved nodes, so it includes nested content); a `prefab_save` warning that lists loaded variants and containers naming a removed node (open question 11, #209; specified in "Node-id reuse warning" by an amendment, with follow-up issues NW1 and NW2); a native-only default for `DataSettings.preload` (#210; on web it fetches every data asset at start, six requests in flight at a time).

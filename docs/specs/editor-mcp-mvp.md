@@ -1,6 +1,6 @@
 # Spec: Command bus, editor shell and MCP server (Jam MVP)
 
-- Issue: #110
+- Issue: #110. Amended by #206 (SP10 of `mvp-roadmap.md`, 2026-11-29): the 12 data tools and 11 prefab tools, the Play refusal of file-writing commands, the failed-undo rule, the instance snapshot codec, `prefabs` in the scene tools, the Data Asset and Prefab panel contract and the tool-count re-check. The source of the contract is `docs/specs/data-assets-prefabs.md` ("MCP / editor surface", "Downstream adjustments").
 - Crates: `exitium_command` (new), `exitium_editor`, `exitium_mcp` (touchpoints: the `exitium` facade, and every merged Jam MVP spec through its "MCP / editor surface")
 - Status: draft. Owner-approved: the contract in `docs/specs/jam-mvp.md` (an agent builds a game through MCP, a human refines it in the editor, the editor is a feature of the game binary built on egui, `exitium_mcp` is a separate stdio process that talks to the running editor over localhost). Everything else here is the author's proposal. The cross-spec rules C1 to C6 and the Stage 3 rulings are orchestrator rulings, not owner decisions.
 
@@ -21,7 +21,7 @@ This spec also fixes, for each merged spec, how its "exposure" list is built gen
 - Luau, a script front end for the bus, or replay files. Commands are typed and serializable, so these can be added later (design rule 5). `CommandBus::enqueue` is the seam a script would use.
 - Docking, detachable windows, saved layouts. The MVP shell has a fixed layout (open question 5).
 - A game view inside the editor (the main camera rendered into a panel). The viewport shows the scene view (open question 4).
-- Data Asset editor, UI WYSIWYG editor, profiler panel, offline MCP tools (docs and API query, schema dump without a running game). All are epic #6 and cut from the MVP by the roadmap ("Scope cuts"). `project_run` with `headless` gives an agent the schema without a window.
+- UI WYSIWYG editor, profiler panel, offline MCP tools (docs and API query, schema dump without a running game). All are epic #6 and cut from the MVP by the roadmap ("Scope cuts"). `project_run` with `headless` gives an agent the schema without a window. (The Data Asset editor is no longer on this list: the full MVP roadmap restores it, and its contract is under "Data assets and prefabs".)
 - Editing systems or schedules (ecs-scheduler.md non-goal): gameplay is Rust.
 - Remote control. The server binds loopback only and has no option to do otherwise. The editor, MCP and CLI are native Windows only (the contract).
 - Persisting the undo history across runs, and merging history across processes.
@@ -47,6 +47,9 @@ This spec also fixes, for each merged spec, how its "exposure" list is built gen
 | D12 | The e2e and parity tests drive the **`exitium_mcp` binary as a subprocess**. The editor crate has no dependency or dev-dependency on `exitium_mcp`. The test finds the binary from `current_exe()` (see "Test plan"). | C3. |
 | D13 | Plugin crates register through `register_command::<C>(world)` and `register_query::<Q>(world)`, plain functions on `&mut World`. `exitium_command` has no `Plugin` and no edge to `exitium_app`; the registry is created on first use. | The same shape as `exitium_scene` (assets-scene-export.md D7). |
 | D14 | **The `editor` feature is the facade's** (C2). The editor crate has no `main`; its `src/main.rs` stub is removed. A game starts the editor with `cargo run --features editor`. | The contract. |
+| D15 | A subtree that holds a prefab instance is **snapshotted as `write_scene` text** (`SaveScope::Entities`) and restored with `instantiate`, through a `SubtreeCodec` that the editor installs. Never component by component. The undo of `ecs_despawn_entity` and of `prefab_refresh` use it. | `InstanceOrigin` is not reflected, so a reflected snapshot would lose it and the restored instance could not be refreshed or saved as an instance (data-assets-prefabs.md "Instance origin"). `exitium_command` has no scene edge (C1), so the editor supplies the codec. |
+| D16 | **File-writing and file-moving commands of the data and prefab domains are refused in Play** (Playing or Paused): `data_save`, `data_create`, `data_remove`, `prefab_save`, `prefab_create`, `prefab_flatten`, `prefab_remove`. The error is `validation_failed` with the hint "call play_stop". | A file written in Play would put play-time state in the project, and these commands have no journal (data-assets-prefabs.md D10). `prefab_remove` is refused too because Stop instantiates the scene again against the store. |
+| D17 | **A failed undo or redo drops its entry** from the stack and returns `undo_failed` with the reason. **A disk reload of a data or prefab asset drops that guid's entries.** | An entry that can never run must not trap the user on top of it (`StaleEdit`, data-assets-prefabs.md "Undo and dirty"). |
 
 ### Crate map and dependency graph
 
@@ -70,7 +73,7 @@ exitium_editor/ (src/, native only)
   lib.rs
   server/         accept, handshake, reader and writer threads, queue (no World access)
   live.rs         LiveControlPlugin, boundary hook, dispatch, pending replies, discovery file, run_headless
-  tools/          host tools: scene.rs, assets.rs, play.rs, render.rs, state.rs, log.rs
+  tools/          host tools: scene.rs, assets.rs, play.rs, render.rs, state.rs, log.rs; Stage 5: data.rs, prefab.rs
   console.rs      tracing layer and ring buffer
   gui/            egui shell: mod.rs (context, input, overlay), widgets.rs (reflection to widgets),
                   hierarchy.rs, inspector.rs, panels.rs (console, history, assets, systems), viewport.rs, actions.rs
@@ -87,6 +90,7 @@ Dependency graph ("A -> B" means A depends on B), everything the three crates ne
 exitium_command  -> exitium_core, exitium_ecs, exitium_reflect, exitium_serial
 exitium_editor   -> exitium_core, exitium_ecs, exitium_reflect, exitium_serial, exitium_app, exitium_command,
                     exitium_scene, exitium_assets, exitium_render, exitium_platform
+                    (Stage 5, intake 3 (#158), for the data tools: exitium_data; not in intake 2)
 exitium_mcp      -> exitium_command                      (and nothing else in the workspace)
 exitium_physics  -> exitium_command                      (optional, feature `plugin`; already in physics-2d.md)
 exitium_ui       -> exitium_command                      (feature `plugin`; already in ui-mvp.md)
@@ -111,6 +115,7 @@ pub trait Command: Reflect + FromReflect + Clone + Send + 'static {
     /// Validate first, mutate last: on `Err` the world is unchanged (the bus checks this in debug builds and in tests).
     fn apply(&mut self, cx: &mut Cx<'_>) -> Result<Step<Self::Output>, CommandError>;
     /// Reverse the last successful `apply`. Called only when everything applied after it has been undone.
+    /// Same contract as `apply`: validate first, change nothing on `Err` (see "Failed undo and redo").
     fn undo(&mut self, cx: &mut Cx<'_>) -> Result<(), CommandError>;
     /// Undoable unless it says otherwise. May depend on the instance and the world (`SetResourceField` on a view resource).
     fn undo_kind(&self, _world: &World) -> UndoKind { UndoKind::Undoable }
@@ -118,6 +123,8 @@ pub trait Command: Reflect + FromReflect + Clone + Send + 'static {
     fn merge(&mut self, _next: &Self) -> bool { false }
     /// Rewrite entity ids held in undo state after a despawn undo or redo changed them. Default: walks the reflected fields.
     fn remap(&mut self, map: &EntityRemap) { remap_reflected(self, map) }
+    /// The asset guids this entry's undo state is tied to (a `DataEdit`, a `PrefabEdit`, an `AssetEdit`). Default: none.
+    fn asset_guids(&self) -> Vec<Guid> { Vec::new() }
 }
 pub enum UndoKind { Undoable, NotUndoable }          // NotUndoable: recorded in the journal only (see "The bus")
 
@@ -136,7 +143,7 @@ pub trait Waiter<T>: Send { fn poll(&mut self, world: &mut World) -> Option<Resu
 - `Cx` gives `&mut World`, the `TypeRegistry` read guard (one per submit, never a second: reflect-model.md "Threading model"), the `Origin`, the `EntityRemap` and `SpawnHooks`. `QueryCx` gives `&mut World` too: a query may refresh a cache (a UI layout pass for `ui_get_tree { fresh }`), but only through `bypass_change_detection`, which the stamp check below enforces.
 - A `Command` that returns `Wait` must be `NotUndoable`: the bus answers `internal` when an undoable command returns `Wait`, and a test over every registered command asserts it never happens.
 - `Output` and the input struct register their types in the `TypeRegistry`, so `reflect_get_type` and the schemas see them. Entities are written `"42v1"` (the text form), vectors as the reflect mapping says.
-- `merge` and `remap` are the two non-obvious hooks. Everything else is `apply` and `undo`.
+- `merge`, `remap` and `asset_guids` are the non-obvious hooks. Everything else is `apply` and `undo`.
 
 #### Registry
 
@@ -168,6 +175,7 @@ impl CommandBus {
     pub fn batch(&mut self, world: &mut World, cmds: Vec<Box<dyn DynCommand>>, label: &str, atomic: bool) -> Result<Vec<Outcome>, CommandError>;
     pub fn journal(&self, since: u64, limit: usize) -> &[JournalEntry];
     pub fn clear_history(&mut self);   // play stop, scene replace
+    pub fn drop_history_for(&mut self, guid: Guid) -> usize;   // entries of both stacks whose `asset_guids()` names it; returns the count
 }
 pub struct SubmitOptions { pub origin: Origin /* Editor | Mcp | Host */, pub gesture: Option<GestureId>, pub timeout: Option<Duration> }
 pub struct Outcome { pub seq: u64, pub output: Box<dyn Reflect>, pub warnings: Vec<String>, pub tick: u64 }
@@ -175,6 +183,8 @@ pub struct Outcome { pub seq: u64, pub output: Box<dyn Reflect>, pub warnings: V
 
 - **Where it runs.** `submit` returns `CommandError::InSchedule` when `exitium_ecs::current_system()` is `Some` (ecs-scheduler.md "Panic context"): the bus never applies while a schedule runs. The server and the shell call it from boundary hooks.
 - **History.** An undo stack and a redo stack of `Box<dyn DynCommand>` plus the captured undo state, capped at 1,000 entries and 16 MiB (an estimate from `size_of_val` and snapshot sizes); the oldest entry goes first. A new undoable command clears the redo stack.
+- **Failed undo and redo.** When an entry's `undo` (or, on redo, its `apply`) returns `Err`, the bus **drops that entry** from the stack it was on, leaves every other entry alone, journals the failure, and returns `undo_failed` with the command's reason in `message` and the hint "the entry was dropped; the next undo applies to the entry below". An entry that failed once fails again, because the state it needs is gone, so keeping it would trap the user on top of an entry that can never run. With `steps > 1` the steps before the failure stay applied, and `message` says how many ran ("2 of 3"). The data and prefab commands are the main source: `DataError::StaleEdit` and `PrefabError::StaleEdit` mean the entry changed since the edit was recorded, and the command returns them from `undo` as this error.
+- **Disk reloads drop entries.** `DataChanged` and `PrefabChanged` are sent only when `load_text` applies text that came from disk: never for an in-memory edit, an undo, or the editor's own save (`note_own_write` filters that one). Before it applies its queue, the live-control hook reads the events of the previous frame and calls `drop_history_for(guid)` for each guid they name, and logs the count at info level. A reload of a base also names its dependents, so their entries go too, which is conservative. `StaleEdit` stays the safety net for anything that slips past.
 - **Journal.** A ring of the last 1,000 entries of everything that ran. Each entry holds the sequence number, the origin, the tool name, a `clone_boxed` copy of the command, the result or error code, the undo class and the frame. `NotUndoable` commands (`SendEvent`, `ApplyImpulse`, `UiClick`, an audio event, a view edit) are journalled, are **not** on the undo stack and do **not** clear the redo stack: they are runtime actions, not authoring edits. This answers physics-2d.md and ui-mvp.md open question 7.
 - **Gestures and merging.** The shell sets `SubmitOptions.gesture` while a mouse button is held (a slider or gizmo drag). Consecutive commands of one type with the same gesture id and `merge() == true` fold into the top history entry, so a drag is one undo step. There is no clock. An MCP call has no gesture and never merges.
 - **Groups.** `batch` runs a list as one history entry (`command_batch` is its tool). With `atomic` it stops at the first error and undoes what ran, in reverse; if an undo fails too the error is `rollback_failed` and the report lists what is left. An atomic batch may contain only undoable commands.
@@ -200,7 +210,7 @@ The bus calls `World` methods directly and never records through `Commands`. `Co
 | Name | Kind | Undo | What |
 |---|---|---|---|
 | `ecs_spawn_entity { components: [{ type_name, value }], name?, parent? }` | command | despawn (redo respawns, remap) | `world.spawn(())`, then `ReflectComponent::insert` for each, then `Parent` through the helper, then every `SpawnHooks` entry. Returns the entity. |
-| `ecs_despawn_entity { entity, recursive: true }` | command | respawn from a reflected snapshot of the subtree (pre-order, old-to-new remap) | Warns when an entity has components with no `ReflectComponent` (the same ignore list as scene save, `CommandConfig.internal_components`, set by the facade glue); the undo is then lossy and says so. |
+| `ecs_despawn_entity { entity, recursive: true }` | command | respawn from a reflected snapshot of the subtree (pre-order, old-to-new remap); **a subtree that holds a prefab instance is restored from `write_scene` text instead** (see "Subtree snapshots for instances") | Warns when an entity has components with no `ReflectComponent` (the same ignore list as scene save, `CommandConfig.internal_components`, set by the facade glue, which lists `exitium_scene::InstanceOrigin`); the undo is then lossy and says so. |
 | `ecs_insert_component { entity, type_name, value }` | command | previous value, or removal | `ReflectComponent::insert`; value bound to the type; an empty `value` uses `ReflectDefault`. |
 | `ecs_remove_component { entity, type_name }` | command | re-insert the snapshot | |
 | `ecs_set_field { entity, type_name, path, value }` | command | previous field value; merges within a gesture | Resolves the path on `&dyn Reflect` (reflect-model.md "Path access") and binds `value` to the field's `TypeInfo` **first**; only then `get_mut` and `as_reflect_mut` to write, so a rejected set flags nothing. |
@@ -214,6 +224,27 @@ The bus calls `World` methods directly and never records through `Commands`. `Co
 | `command_undo { steps? }`, `command_redo { steps? }`, `command_history { since?, limit? }`, `command_batch { commands, label, atomic }` | built into the bus | | History is the journal; entries carry the command's JSON. |
 
 `exitium_command` registers all of this through one function, `register_builtin(world)`, which `LiveControlPlugin` and the tests call. A game that never calls it links none of it, so a shipped game pays nothing for the generic tools.
+
+#### Subtree snapshots for instances
+
+A prefab instance carries `InstanceOrigin`, a component that is **not reflected** (data-assets-prefabs.md "Instance origin"). A reflected snapshot of an instance would lose it, and the restored entities could then not be refreshed, and would be saved as plain entities with `InstanceOriginMissing`. So the undo of a despawn never captures an instance component by component. `exitium_command` has no scene edge (C1), so the editor installs the capability:
+
+```rust
+/// Installed in `CommandConfig.subtree_codec` by `EditorPlugin`, which has the scene edge. `None`: reflected snapshots only.
+pub trait SubtreeCodec: Send + Sync + 'static {
+    /// `Some` when the subtree of `root` holds an entity with `PrefabInstance` or `PrefabNode`; `None` for an ordinary subtree.
+    fn capture(&self, world: &World, root: Entity) -> Result<Option<SubtreeText>, CommandError>;
+    /// Instantiate the text again under `parent`. Returns the new entities in the order `capture` wrote them.
+    fn restore(&self, world: &mut World, text: &SubtreeText, parent: Option<Entity>) -> Result<Vec<Entity>, CommandError>;
+}
+pub struct SubtreeText { pub root: Entity, pub text: String, pub entities: Vec<Entity> /* file order at capture */, pub warnings: Vec<String> }
+```
+
+- **The editor's implementation** calls `write_scene(SaveScope::Entities(&[root]), ..)` with `prefabs: Some(store)` and reads `SavedScene.entities`; `restore` runs `ParsedScene::parse` and `instantiate` (the scene the root was a member of; a root that was not a member stays one). Every entity in the subtree is in the text, the non-instance children included, so a mixed subtree comes back whole. Nested instances are written as part of the outer instance, so there is no separate capture for them.
+- **A node inside an instance.** Despawning a node `n` (it carries `PrefabNode`) does not capture `n` alone, because a node is only meaningful inside its instance. `capture` takes the **outermost** instance root above `n`, before the despawn. The undo despawns what is left of that instance's subtree and restores the captured text, so `n` and everything else come back with new ids. `SubtreeText.root` names the entity to despawn on undo.
+- **Remap.** `SavedScene.entities` and the restored `SceneInstance.entities` are in the same order (data-assets-prefabs.md "Instances in a scene"), so zipping `entities` with the restore result is the `EntityRemap` of a despawn undo. The bus then applies it to history and to live references exactly as for any despawn.
+- **Warnings** from the write (`PrefabNodeDetached`, `StaleEntryDropped`, `InstanceOriginMissing`) are returned in the command's `Outcome.warnings`, never dropped silently. A restored instance has a fresh `InstanceOrigin` and keeps its stale entries, so `prefab_refresh` and `scene_save` work on it.
+- **Who else uses it.** `prefab_refresh` calls `capture` before it calls `refresh`, and its undo is the same despawn and `restore` (a refresh can spawn and despawn nodes, so it cannot be undone field by field). Copy and paste of entities is not in the MVP shell; if a later issue adds it (with its tool, rule 1), it uses the same codec.
 
 #### JSON and schemas
 
@@ -246,7 +277,7 @@ The **generic tools carry names, not types:** `ecs_insert_component` has `type_n
 
 Methods: `hello`, `ping`, `schema.get`, `tool.call`, `bye`. Server notifications: `notify.schema_changed { revision }`, `notify.mode_changed { mode }`, `notify.bye { reason }`. Logs are pulled with the `log_tail` tool, not pushed.
 
-**Error codes** (`error.data.code`, stable strings; the numeric JSON-RPC `code` is `-32000` for every tool error, and the reserved `-326xx` codes for malformed JSON-RPC): `invalid_params`, `unknown_tool`, `unknown_type`, `unknown_entity`, `path_error`, `type_mismatch`, `validation_failed`, `not_undoable`, `nothing_to_undo`, `undo_failed`, `rollback_failed`, `in_schedule`, `no_host`, `busy`, `timeout`, `unsupported`, `incompatible_protocol`, `unauthorized`, `frame_too_large`, `not_connected` (client side), `cancelled`, `internal`, and the three typed errors of `ecs_query_entities`: `cursor_expired`, `invalid_as_of`, `untracked_component`. `unknown_entity` means "this id is not a live entity" (never allocated, stale generation, or despawned); there is no separate "dead" code, and a malformed id string is `invalid_params`. The Rust `ErrorCode` enum is the single list: its `ALL` constant is what the golden file and the docs are built from, and a test runs every built-in command and query through its failure paths and asserts that each code it returns is in `ALL` and that each is documented here. A new code is additive.
+**Error codes** (`error.data.code`, stable strings; the numeric JSON-RPC `code` is `-32000` for every tool error, and the reserved `-326xx` codes for malformed JSON-RPC): `invalid_params`, `unknown_tool`, `unknown_type`, `unknown_entity`, `path_error`, `type_mismatch`, `validation_failed`, `not_undoable`, `nothing_to_undo`, `undo_failed`, `rollback_failed`, `in_schedule`, `no_host`, `busy`, `timeout`, `unsupported`, `prefabs_pending`, `incompatible_protocol`, `unauthorized`, `frame_too_large`, `not_connected` (client side), `cancelled`, `internal`, and the three typed errors of `ecs_query_entities`: `cursor_expired`, `invalid_as_of`, `untracked_component`. `prefabs_pending` means a scene names prefabs that are not loaded yet: the call requested them and changed nothing, and `found` lists the guids (retry once they are `Ready`). `unknown_entity` means "this id is not a live entity" (never allocated, stale generation, or despawned); there is no separate "dead" code, and a malformed id string is `invalid_params`. The Rust `ErrorCode` enum is the single list: its `ALL` constant is what the golden file and the docs are built from, and a test runs every built-in command and query through its failure paths and asserts that each code it returns is in `ALL` and that each is documented here. A new code is additive.
 
 **Versioning.** `PROTOCOL_VERSION` is a single integer. Removing or renaming a method or field, or changing its meaning, bumps it; adding an optional field, a method or a notification does not. Both sides ignore unknown fields and unknown notifications; an unknown method is `-32601`. A `hello` with another version is refused with `incompatible_protocol` naming both numbers, then the connection closes. `schema_revision` is separate: it changes when tools or types change, never the protocol.
 
@@ -294,7 +325,7 @@ The live-control hook runs first so the panels show this frame's state. The GUI 
 
 **Who owns the egui renderer.** `egui_wgpu::Renderer` is created once, on the game's device and the surface format, and lives in an `EguiGpu` behind `Arc<Mutex<..>>`. The editor hook and the `SurfaceOverlay` hold clones. Both run on the main thread, one after the other, so the lock is never contended; it exists because the overlay must be `Send + Sync` and the hook needs the renderer too. The hook locks it **outside `record`** to call `register_native_texture` and `free_texture` (the scene view texture whenever `SceneViewTarget` is recreated, and the asset thumbnails), using `Renderer::device()` and `texture_view()` read from `RendererSlot`; `record` locks it to `update_buffers` and paint. AM1's contract needs nothing more than `SurfaceOverlay::record` for this.
 
-**Host tools** are registry entries in `exitium_editor::tools`, each a `Command` or `Query` that calls the plain Rust functions of the runtime specs: scene (`scene_new`, `scene_load`, `scene_save`, `scene_list`, `scene_validate`), assets (`asset_list`, `asset_get`, `asset_import`, `asset_register`, `asset_set_settings`, `asset_rename`, `asset_remove`), play (`play_start`, `play_pause`, `play_resume`, `play_step`, `play_stop`, `play_advance`), render (`render_screenshot { camera?, view?, width?, height?, include_debug? }`, with every argument `render-v1.md` lists, `render_screen_to_world`, `render_world_to_screen`), editor state (`editor_get_state`, `editor_select`, `editor_pick`) and logs (`log_tail`). Each lists its undo in the table under "MCP / editor surface".
+**Host tools** are registry entries in `exitium_editor::tools`, each a `Command` or `Query` that calls the plain Rust functions of the runtime specs: scene (`scene_new`, `scene_load`, `scene_save`, `scene_list`, `scene_validate`), assets (`asset_list`, `asset_get`, `asset_import`, `asset_register`, `asset_set_settings`, `asset_rename`, `asset_remove`), play (`play_start`, `play_pause`, `play_resume`, `play_step`, `play_stop`, `play_advance`), render (`render_screenshot { camera?, view?, width?, height?, include_debug? }`, with every argument `render-v1.md` lists, `render_screen_to_world`, `render_world_to_screen`), editor state (`editor_get_state`, `editor_select`, `editor_pick`) and logs (`log_tail`). Stage 5 adds the 12 data tools and 11 prefab tools (`tools/data.rs`, `tools/prefab.rs`, see "Data assets and prefabs"). Each lists its undo in the table under "MCP / editor surface".
 
 **Spawn and the scene.** Every authoring spawn must call `exitium_scene::mark_member(world, entity, active_scene)` or the entity is not saved (assets-scene-export.md, "Membership is the save scope"). The editor registers a `SpawnHooks` entry that does it, and creates an "Untitled" scene when `Scenes.active` is `None`. So `ecs_spawn_entity` from MCP and "Create entity" in the hierarchy behave identically.
 
@@ -312,8 +343,30 @@ The live-control hook runs first so the panels show this frame's state. The GUI 
 | Inspector, tab Systems: schedule order, access sets, sync points, ambiguities (read-only) | `ecs_get_schedule` | none |
 | Viewport (centre): the scene view texture; pan and zoom write `SceneView`; a click picks; a gizmo moves `Transform2d` | `SceneView`, `CameraViews` | `ecs_set_resource_field` (journal only), `editor_select`, `ecs_set_field` |
 | Bottom tabs: Console (log ring buffer, level filter), History (journal, undo and redo), Assets (list, import, settings, rename, remove, thumbnails, a play button on audio assets) | `log_tail`, `command_history`, `asset_list` | `command_undo`, `command_redo`, `asset_*`, `ecs_send_event` of `PlayAudio` |
+| Data Asset panel (Stage 5; SP8 builds it): list by type and state, an inspector for the resolved value with an "overridden" marker and a revert button per field, element UI for lists and maps (below), the base picker of the New dialog, Flatten, Save, the conflict banner ("changed on disk": Take disk, Keep mine, Save anyway) | `data_types`, `data_list`, `data_get`, `reflect_get_type` | `data_create`, `data_set_field`, `data_set_element`, `data_revert_field`, `data_flatten`, `data_save`, `data_reload` |
+| Prefab panel and hierarchy badges (Stage 5; SP8 builds it): list of prefabs; per instance an instance icon, an override dot per node, an "outdated" marker, Refresh (one, or all outdated), Unpack, Revert override, Flatten (variants), Save; per nested root a nested badge | `prefab_list`, `prefab_get` (with `entity` for the overrides), `PrefabStatus` | `prefab_instantiate`, `prefab_create`, `prefab_save`, `prefab_revert_override`, `prefab_unpack`, `prefab_flatten`, `prefab_refresh`, `editor_select` |
 
 **Reflection to widgets** (`gui/widgets.rs`): `ValueRepr` leaves to drag values, checkboxes and text fields (`range` makes a slider, no `range` makes a drag value); structs to collapsing groups in declaration order; unit-only enums to combo boxes; data enums to a combo plus the active variant's fields; `Option` to a checkbox and the inner widget; lists to rows with add and remove; maps to key and value rows; text-form types (`Entity`, `Guid`) to a text field that validates with `from_text` and, for `Entity`, an eyedropper that picks from the hierarchy; `hidden` skips the widget; `tooltip` or docs are the hover text; `custom(widget = "color")` is a colour picker; `custom(widget = "asset", kind = ..)` is the **asset picker** (assets-scene-export.md): a list of `AssetRegistry` entries of that kind with a thumbnail for images, writing the chosen `Guid` through `ecs_set_field`; a `Guid` without the widget stays a text box; `custom(derived = true)` and `custom(readonly = true)` are drawn disabled; `custom(multiline = true)` is a multi-line text edit. A component or resource whose type has no registry entry is listed by name as "not reflected" and nothing else.
+
+**Asset picker for data and prefabs.** A `Guid` field with `custom(widget = "asset", kind = "data" | "prefab")` is the same picker, filtered by `kind` and, when the field names it (`data_type`), by the data type. The list comes from `data_list` or `prefab_list`, not from the asset registry alone, so a picker shows a failed or waiting entry greyed with its state.
+
+**List and map elements of an overridable value (Stage 5).** The widgets above draw a list as rows with add and remove. Where the value belongs to a **data variant** (the Data Asset panel, from `data_get`) or to a **live prefab instance** (the Entity tab, from `prefab_get { entity }`), the list and map widget also reads the overrides and draws them per element. Which element is "the same one" is the key of the element ops (data-assets-prefabs.md "Element ops"): the item's `list_key` field for a list of structs, the value for a list of values, the key for a map. The widget gets that field from `data_types` or from `reflect_get_type` (`x-exitium-list_key`).
+
+| Element state | Drawing | Action it pushes |
+|---|---|---|
+| Added by the override | a "+" marker | none |
+| Changed (an override of a field of the element, or a `set`) | a dot marker, the same as a field | none |
+| Moved (a `move` op, or a different order from the base) | an arrow marker | none |
+| Removed by the override | a **ghost row**: greyed, struck through, in its base position, with a "restore" button | data variant: `data_revert_field { path, key }`; instance: `prefab_revert_override { entity, type_name, path, key }` |
+| Drag a row to a new place | a drop line | prototype or variant: `data_set_element { op: move, key, at }`; live instance: `ecs_set_field` with the reordered list (a live component has no ops, and the next save turns the difference into a `move`) |
+| Add an element | a key field and the item fields | prototype or variant: `data_set_element { op: insert, ..}` (or `put` for a map); live instance: `ecs_set_field` with the longer list |
+
+- **Key uniqueness.** The add row compares the key with the existing keys, as the widget draws them, and shows "key exists" in red instead of pushing the action. The tools check again (`KeyInSet`), so an agent gets the same refusal.
+- **A list with no key** (an item struct with no `list_key` field, two key fields, a nested list, a float list, a fixed array) shows "replaced as a whole" next to the field, no per-element markers and no ghost rows. Any edit pushes the whole value (`data_set_field` or `ecs_set_field`), and revert applies to the whole field.
+- **Refresh rate.** The overrides are re-read when the shown asset or the selected entity's components change, and at most 10 times a second.
+- **One action per edit.** A gesture (a drag of a row) is one `ActionSink` push with a gesture id, like any drag value.
+
+**Nested badges.** A node with `PrefabNested` shows a nested badge with the container's name. Its context menu has **Select outermost** (`editor_select` of the outermost instance root, which `prefab_get { entity }` returns) and **Open container** (the Prefab panel shows the outermost instance's asset; this is view state, so it has no action row). Refresh, Unpack and Revert override are disabled on a nested root with the tooltip "part of <container>", the same refusal as `NestedInInstance` from the tools; a change to nesting is made in the container prefab.
 
 **Input.** egui gets every `WindowEvent` first (`raw_event`); it reports `consumed` for events over its panels, so a click on a panel never reaches the game. While Playing, events over the viewport are not consumed, so the game keeps keyboard input; pointer positions reach it as window coordinates, unmapped (open question 4). An agent injects input with `ecs_send_event` of `exitium_platform::InjectedInput`.
 
@@ -331,15 +384,28 @@ Decided here, not in an implementation issue. The editor embeds **Roboto Regular
 | Playing | false | `play_start`, `play_resume` |
 | Paused | true | `play_pause` |
 
-- **`play_start`** (from Edit only). Snapshot, then unpause. The snapshot is: (a) `write_scene(SaveScope::Scene(active))` text, held in memory (its `SceneWarning`s are returned, never fatal: they name components that will not be restored); (b) a `clone_boxed` of every resource whose type carries `custom(play_snapshot = true)` (opt-in: game state; engine and editor resources are never restored); (c) the set of live entities. `start_mode = Play` takes the snapshot at the second boundary, after `Startup` has run.
+- **`play_start`** (from Edit only). Snapshot, then unpause. The snapshot is: (a) `write_scene(SaveScope::Scene(active))` text with `prefabs: Some(store)`, so an instance is an instance record and not its entities, held in memory (its `SceneWarning`s are returned, never fatal: they name components that will not be restored); (b) a `clone_boxed` of every resource whose type carries `custom(play_snapshot = true)` (opt-in: game state; engine and editor resources are never restored); (c) the set of live entities; (d) **`DataStore::begin_play()`**, the last step, so a snapshot that fails leaves no data journal running. `start_mode = Play` takes the snapshot at the second boundary, after `Startup` has run.
 - **`play_pause`, `play_resume`.** Write `TimeConfig.paused`. **`play_step { ticks = 1 }`** (Paused only) adds to `TimeConfig.step_ticks`; the loop runs exactly that many ticks next frame (app-platform.md). **`play_advance { ticks }`** (Playing or Paused) is a `Wait`: it resumes or steps and replies when `Time::tick_count` has advanced by `ticks`, so an agent can "run 120 ticks and look".
-- **`play_stop`.** Pause; set `SimulationMode::Frozen`; send `StopAllAudio`; despawn every entity that is not in the pre-play live set; `despawn_scene` and re-`instantiate` the snapshot text into the same `SceneId` (atomic, assets-scene-export.md); build an `EntityRemap` from the pre-play entities of the scene (the snapshot's file order, recorded at `play_start`) to `SceneInstance.entities` (the same order) and run `rewrite_live_references` with it, so a non-member entity or an opted-in resource that held a scene entity points at the restored one; restore the opted-in resources; clear the undo and redo stacks and bump `history_epoch`; remap the selection by the same map. Physics rebuilds itself from the reflected components (its world is derived state, physics-2d.md). If the restore fails (it should not, the text is our own) the mode stays Edit and the error is returned.
+- **`play_stop`.** Pause; set `SimulationMode::Frozen`; send `StopAllAudio`; **call `DataStore::end_play(registry)`** (it cannot fail, so the data journal is never left on; the result lists `PlayRestore.restored` and `applied_pending`); despawn every entity that is not in the pre-play live set; `despawn_scene` and re-`instantiate` the snapshot text into the same `SceneId` (atomic, assets-scene-export.md); build an `EntityRemap` from the pre-play entities of the scene (the snapshot's file order, recorded at `play_start`) to `SceneInstance.entities` (the same order) and run `rewrite_live_references` with it, so a non-member entity or an opted-in resource that held a scene entity points at the restored one; restore the opted-in resources; clear the undo and redo stacks and bump `history_epoch`; remap the selection by the same map. Physics rebuilds itself from the reflected components (its world is derived state, physics-2d.md). If the restore fails (it should not, the text is our own) the mode stays Edit and the error is returned.
 - **What Stop does not restore** (documented limits): entities that existed before Play and are not scene members (code-spawned at `Startup`); the UI tree (`UiTree` is a resource that is not in a scene, ui-mvp.md open question 8); any resource without `play_snapshot`. Authoring data belongs in the scene.
+- **Data and prefabs in Play** (data-assets-prefabs.md "Play snapshot"). `DataStore` is not reflected, so the generic snapshot never sees it; `begin_play` and `end_play` are its snapshot. A data edit made in Play (`data_set_field`, `data_set_element`, `data_revert_field`, `data_flatten`, `data_reload`) is allowed, is journaled by the store, and is **reverted on Stop**, with its dirty state. A disk reload applied during Play is kept; a reload that was parked behind a dirty entry is applied after the restore. Prefabs have no in-memory edit state: the scene text already covers live instances, and Stop instantiates them again against the store's **current** prefabs, so a prefab that was reloaded during Play shows in its new version, with `StaleInstanceEntry` warnings when an instance's patch no longer fits.
+- **Refused in Play (D16).** In Playing and Paused the mode is not Edit, and the seven commands that write or move a file are refused: `data_save`, `data_create`, `data_remove`, `prefab_save`, `prefab_create`, `prefab_flatten`, `prefab_remove`. Each starts with one shared guard (`refuse_in_play(world)` in `tools/play.rs`, which reads `EditorState.mode`) and returns `validation_failed` with `expected: "mode edit"`, `found: "playing"` or `"paused"`, and the hint "call play_stop". `DataStore::in_play()` must agree with the mode (a debug assertion). `prefab_remove` is on the list for a second reason: Stop instantiates the scene again, and that needs every prefab it names to be in the store. The list is a constant, `REFUSED_IN_PLAY`, that the test reads. Everything else, including `prefab_instantiate`, `prefab_revert_override`, `prefab_unpack`, `prefab_refresh` and `data_reload`, is allowed, and Stop undoes it with the scene.
 - **Edit mode and `Update`.** `TimeConfig.paused` alone leaves `Update` and `PostUpdate` running every frame (app-platform.md: a paused game is still drawn), so a game that mutates the world in `Update` would mutate the edit-time world. Gap X3 is closed by amendment AM3, which adds the reflected `SimulationMode { Running, Frozen }` to `exitium_app`; **AM3 is a predecessor of ED6**, and ED6 sets `Frozen` on entering Edit (the start, `play_stop`) and `Running` on `play_start` and `play_resume`. Paused (the human stepping) stays `Running` with `paused = true`, so `Update` keeps running there, as app-platform.md intends.
 
 #### Scene save and load
 
-`scene_save` calls `write_scene` (scope `Scene(active)`, `asset_path` from the registry, `ignore_unreflected` from `CommandConfig.internal_components`), then `exitium_assets::native::write_atomic`, then `AssetRegistry::register` and a manifest save for a new file; it returns the `SceneWarning`s, so an agent that forgot `#[reflect(Component)]` is told. It writes a file, so it has no undo. `scene_load { path, mode, parent? }` reads the asset, `ParsedScene::parse`, `instantiate` with `resolve_asset`, requests `asset_refs` from the `AssetServer`; Replace first `despawn_scene`s the active scene. Both `scene_load` and `scene_new` are commands: additive undo despawns the instance; Replace keeps the previous scene's text and undo reloads it, and the history is cleared (entities change), recorded in the result as `history_cleared`. `scene_validate` runs `validate_scene` on a scratch world and touches nothing. The menu items call these tools.
+`scene_save { path?, scope?, drop_stale? }` calls `write_scene` (scope `Scene(active)`, `asset_path` from the registry, `ignore_unreflected` from `CommandConfig.internal_components`, **`prefabs: Some(store)` and `drop_stale`** in `SaveOptions`), then `exitium_assets::native::write_atomic`, then `AssetRegistry::register` and a manifest save for a new file, then `note_own_write`; it returns the `SceneWarning`s, so an agent that forgot `#[reflect(Component)]` is told. The warnings include the instance ones: **`StaleInstanceEntry`** (an instance override that no longer fits its prefab: it is kept in the file and written back, and `drop_stale: true` is how an agent removes it, which reports `StaleEntryDropped`), `PrefabNodeDetached` and `InstanceOriginMissing`. It writes a file, so it has no undo. `scene_load { path, mode, parent? }` reads the asset, `ParsedScene::parse`, then `ParsedScene::prefab_guids()`: **if any prefab is not `Ready` in the `PrefabStore`, the call requests them from the `AssetServer`, changes nothing and returns `prefabs_pending` with the guids in `found`**, and the agent retries; a prefab that failed or is `NotFound` after the server's retries is `validation_failed` naming `PrefabFailed(guid)`, as in the facade's `LoadScene`. Otherwise it `instantiate`s with `resolve_asset` and `prefabs: Some(store)` and requests `asset_refs`; Replace first `despawn_scene`s the active scene, and only after the prefabs are known to be ready, so a pending call never leaves the world half changed. The result carries the load's `StaleInstanceEntry` warnings. Both `scene_load` and `scene_new` are commands: additive undo despawns the instance; Replace keeps the previous scene's text and undo reloads it, and the history is cleared (entities change), recorded in the result as `history_cleared`. `scene_validate` runs `validate_scene` on a scratch world with the store and touches nothing; it also requests any missing prefab (a request is not a change of the world), so a second call can validate the instance. Without a `PrefabStore` (no `PrefabPlugin`) the three tools pass `prefabs: None`, and a scene that holds an instance fails with `PrefabStoreMissing`. The menu items call these tools.
+
+#### Data assets and prefabs (Stage 5)
+
+The tools are `tools/data.rs` and `tools/prefab.rs`. Each wraps the plain functions of `data-assets-prefabs.md` (its "MCP / editor surface" table is the list of functions; the tool table below is the list of names). `DataStore` and `PrefabStore` are not reflected, so these tools are the complete view of them. The editor needs `exitium_editor -> exitium_data`, added by intake 3 (#158); the prefab tools need only `exitium_scene`.
+
+- **Values are text.** `data_set_field`, `data_set_element` and the `value` of a data edit are **serial text** (a `String`), not `RawJson`: the override is stored and written in that form, and `data_get` prints the same form, so a value an agent reads can be written back unchanged. A path is the reflect-model.md syntax (`stats.hp`). The input schemas stay small for it (`type_name` is an enum of the registered data types in `data_create`), and the shape of a type comes from `data_types` or `reflect_get_type`. The prefab tools take no value: they name an entity, a component and a path.
+- **Undo records.** `DataEdit` and `PrefabEdit` live in the history in memory only, like `AssetEdit`, and the command returns their guids from `asset_guids`. `data_create` and `data_remove` undo both halves (the store entry and the file move, `DataStore::remove` with `remove_asset`). `prefab_instantiate` undoes by despawning the instance (redo instantiates again, new ids, remap). `prefab_unpack` and `prefab_revert_override` undo from the record the scene function returns, which holds the removed components by value (`InstanceOrigin` too) in a `#[reflect(skip)]` field. `prefab_refresh` undoes through the subtree codec (above). `data_save` and `prefab_save` write a file and have no undo (`NotUndoable`).
+- **File writes.** A command that writes a file writes it **first** and registers the asset **after** (`native::write_atomic`, then `register_asset` for a new file, then `note_own_write`), so there is never an in-memory-only asset, and an own write is not reported back as a disk change. `data_save` and `prefab_save` take `drop_stale` (the kept stale entries are written back unless it is set) and `data_save` takes `overwrite` (refused with `DiskChanged` while disk text is parked). The seven file-writing commands are refused in Play (D16).
+- **Failed undo, disk reloads, instances.** The rules of "The bus" and "Subtree snapshots for instances" apply: a `StaleEdit` drops the entry and returns `undo_failed`; `DataChanged` and `PrefabChanged` drop the guid's entries; an instance is never captured component by component.
+- **Reads cost nothing.** The queries are checked like every query (no change stamp, no count). `prefab_get { entity }` computes the overrides with `Overrides::diff` on a clone, so it changes no component.
+- **Parity.** `data_remove` and `prefab_remove` have no button in the MVP panels (see the parity rows below); every other command has an `EDITOR_ACTIONS` row once SP8's panel issues land, and sits in `AGENT_ONLY` with the reason "panel: SP8 (#149)" until then.
 
 #### Headless mode
 
@@ -386,7 +452,7 @@ Names are `<domain>_<verb>`. "Where" is the crate that registers the tool. Kinds
 | reflect, serial | `reflect_list_types`, `reflect_get_type`, `reflect_dump_schema`, `reflect_get_schema_hash`, `serial_parse_text`, `serial_write_text` | command | Q |
 | command | `command_undo`, `command_redo`, `command_history`, `command_batch` | command (bus) | C, none (they move the history) |
 | scene | `scene_new`, `scene_load` | editor | C, U |
-| scene | `scene_save` | editor | C, none (writes a file); `scene_list`, `scene_validate` are Q |
+| scene | `scene_save { path?, scope?, drop_stale? }` | editor | C, none (writes a file); `scene_list`, `scene_validate` are Q. `scene_load` may return `prefabs_pending` (see "Scene save and load") |
 | asset | `asset_import`, `asset_register`, `asset_set_settings`, `asset_rename`, `asset_remove` | editor | C, U (undo moves files back) |
 | asset | `asset_list`, `asset_get` | editor | Q |
 | play | `play_start`, `play_pause`, `play_resume`, `play_step`, `play_stop` | editor | C, J |
@@ -396,11 +462,34 @@ Names are `<domain>_<verb>`. "Where" is the crate that registers the tool. Kinds
 | editor | `editor_get_state`, `editor_pick` | editor | Q |
 | editor | `editor_select` | editor | C, J |
 | log | `log_tail` | editor | Q |
+| data (Stage 5) | `data_types`, `data_list`, `data_get`, `data_find_references` | editor | Q |
+| data (Stage 5) | `data_create`, `data_remove`, `data_set_field`, `data_set_element`, `data_revert_field`, `data_flatten`, `data_reload` | editor | C, U (`data_create` and `data_remove` also undo the file move; both are refused in Play) |
+| data (Stage 5) | `data_save` | editor | C, none (writes a file); refused in Play |
+| prefab (Stage 5) | `prefab_list`, `prefab_get`, `prefab_find_references` | editor | Q |
+| prefab (Stage 5) | `prefab_instantiate`, `prefab_create`, `prefab_remove`, `prefab_revert_override`, `prefab_unpack`, `prefab_flatten`, `prefab_refresh` | editor | C, U (`prefab_create`, `prefab_flatten` and `prefab_remove` write or move a file and are refused in Play) |
+| prefab (Stage 5) | `prefab_save` | editor | C, none (writes a file); refused in Play |
 | physics | `physics_apply_impulse` (C, J), `physics_raycast`, `physics_overlap_point`, `physics_overlap_shape`, `physics_shape_cast`, `physics_body_state` (Q) | `exitium_physics` | as listed |
 | ui | `ui_build_tree`, `ui_add_node`, `ui_remove_node`, `ui_reparent`, `ui_set_field`, `ui_set_theme` (C, U), `ui_click` (C, J); `ui_get_tree`, `ui_get_node`, `ui_find`, `ui_get_theme`, `ui_hit_test`, `ui_get_stats` (Q) | `exitium_ui` | as listed |
 | project | `project_build`, `project_test`, `project_run`, `project_stop`, `project_status`; Stage 4: `project_new`, `project_export_check`, `project_export` | `exitium_mcp` (ops, no running game) | none |
 
-That is about 80 tools with the engine's own crates; a game adds its own commands. `exitium_mcp --groups ecs,scene,...` limits the list when a client's context budget is tight (open question 6).
+A game adds its own commands. `exitium_mcp --groups ecs,scene,...` limits the list when a client's context budget is tight (open question 6); a group is a domain prefix, so `data` and `prefab` (23 tools) can be left out together.
+
+**Tool count, re-checked for SP10 (#206).** The budget this spec started with was about 90 tools (Performance, open question 6). Counting every spec that registers a tool, not only the table above:
+
+| Source | Tools | Rows in the table above |
+|---|---|---|
+| This table, rows ecs to log (ecs 21, reflect and serial 6, command 4, scene 5, asset 7, play 6, render 3, editor 3, log 1) | 56 | yes |
+| Data and prefab (this amendment): 12 data, 11 prefab | 23 | yes |
+| UI (`ui-mvp.md`): 11 commands (the seven above and `ui_focus`, `ui_choose`, `ui_drag`, `ui_text_edit`) and 6 queries | 17 | the row lists 13; the four simulation commands are registered by U27 to U31, and the registry is the list |
+| Physics (`physics-2d.md`): `physics_apply_impulse`, five queries, `physics_debug_draw` (Stage 4) | 7 | the row lists 6; SP8 (#149) adds `physics_debug_draw` |
+| Binary serial (`serial-binary-format.md` M1): `serial_inspect_binary`, `serial_compare_binary`, `serial_validate_binary`, `serial_convert` | 4 | M1's doc-only amendment |
+| Profiler (`ecs-scheduler.md`): `profiler_get_frame_timings`, `profiler_get_alloc_stats` | 2 | SP8 (#149) |
+| Tasks (`tasks-job-system.md`): `tasks_get_stats`, `tasks_get_thread_budget`, `tasks_set_thread_budget` | 3 | SP8 (#149) |
+| **Live tools** (what `schema.get` returns) | **112** | |
+| MCP ops tools (`project_*`, no running game) | 8 | yes |
+| **Everything an agent can see** | **120** | |
+
+The tally is over the 90-tool figure by 22 live tools, and SP10 is 23 of the 112. The decision: the ceiling is **re-based to 120 live tools and 130 KB of schema** (the Performance rows and CB9's acceptance use these), because the names-not-types rule keeps the average tool near 1.1 KB (112 tools are about 123 KB, about 31,000 tokens at the 4 bytes per token this spec already uses). That covers today's specs and no more: tilemap (#147), pixel art and lighting (#148), Luau (#150), sim (#151), saves (#152), Steam (#153), backend (#154), net (#144) and export (#155) are not specced yet and are **not counted**. **Rule:** a spec or amendment that adds a tool adds its row to this table and its count to the tally in the same PR. **Trigger:** when the live total passes 120, the deferred scheme of open question 6 (a `tool_search` meta tool, additive in `exitium_mcp`) is built before another tool merges. SP8 (#149) totals the tally again when it merges its rows.
 
 ### Exposure coverage, spec by spec
 
@@ -417,6 +506,7 @@ Each row lists what the spec asks for and how it is built here. "Generic" means 
 | **physics-2d.md** | components `RigidBody`, `Collider`, `Velocity`; resources `PhysicsConfig`, `PhysicsDebugSettings`, `PhysicsStats`; commands `SetPhysicsConfig`, `SetDebugDraw`, `ApplyImpulse`; queries `raycast`, `overlap_point`, `overlap_shape`, `shape_cast`, `body_state` | Components and resources generic. **`SetPhysicsConfig` and `SetDebugDraw` are not built:** `ecs_set_resource_field` covers them with undo (physics open question 5 is answered: yes, the bus has a generic resource-field command). Physics registers `physics_apply_impulse` (no undo, `UndoKind::NotUndoable`) and the five queries itself in P15 and P16 (recorded in `physics-2d.md` by AM5), through `register_command` and `register_query`. The debug-draw toggle and stats tab are the Resources tab. |
 | **ui-mvp.md** | seven commands, six queries, a node tree, an inspector from `UiNodeDesc`, node picking, a theme editor | `exitium_ui` registers them in U13 (D13; blockers and open questions recorded in `ui-mvp.md` by AM6). `ui_click` is `NotUndoable` (open question 7 answered); `ui_build_tree` is one command whose undo is `detach` and whose redo is `restore` (stable ids need no remap). The UI hierarchy view and inspector are **not** in the MVP shell: the editor has no edge to `exitium_ui` (see the graph above), and the UI editor is epic #6. An agent builds and inspects UI fully through the tools, so there is no parity gap. |
 | **assets-scene-export.md** | `asset_*`, `scene_*`, `audio_*`, `project_*` tools; asset browser, scene menu, audio panel, Export menu; the **asset-picker widget** keyed on `custom("widget")` and `custom("kind")`; `mark_member` on spawn; "no undo" declaration | The asset and scene tools are `tools/assets.rs` and `tools/scene.rs`, each wrapping the plain functions of the spec (the table in that spec's "MCP / editor surface"). The picker is in `gui/widgets.rs`. `mark_member` is the `SpawnHooks` entry. No-undo is `UndoKind`. `project_*` are the ops tools. **The named `audio_*` tools are not built:** `AudioSettings`, `PlayAudio`, `PlayMusic`, `StopMusic` and `StopAllAudio` are reflected, so `ecs_set_resource_field` and `ecs_send_event` cover them with discovery through the event enum (X6). The audio panel is the Resources tab over `AudioSettings` (four sliders, undoable) plus two `EDITOR_ACTIONS` rows over `ecs_send_event`: a play button on audio assets in the Assets panel (`PlayAudio`) and "Stop all audio" in the toolbar (`StopAllAudio`). **No Export menu in the MVP** (gap X13, AM9). |
+| **data-assets-prefabs.md** | The 12 data tools and 11 prefab tools of its "MCP / editor surface" and their undo kinds; `scene_load`, `scene_validate` and `scene_save` with `prefabs`, `PrefabsPending` and `drop_stale`; `StaleInstanceEntry` surfaced; `InstanceOrigin` in `INTERNAL_COMPONENTS`; despawn, copy and paste of an instance and `prefab_refresh` undo through `write_scene` and `instantiate`; `begin_play` and `end_play` in `play_start` and `play_stop`; seven file-writing commands refused in Play; the bus's answer to `StaleEdit`; undo entries dropped on a disk reload; the Data Asset and Prefab panels, list and map element UI, nested badges | Tools: `tools/data.rs` and `tools/prefab.rs`, one registry entry per function, in the tool table (23 tools, tallied under it). The rest is "Data assets and prefabs", "Subtree snapshots for instances", "Failed undo and redo", "Disk reloads drop entries", the Play bullets, "Scene save and load" and the panel rows and element UI under "Panels". `DataStatus`, `DataSettings`, `PrefabStatus` and the events are reflected, so `ecs_get_resource`, `ecs_set_resource_field` and `ecs_send_event` cover them with no tool of their own. `InstanceOrigin` is listed by the facade (FD2), and read here through `CommandConfig.internal_components`. SP8 builds the panels. |
 | **jam-mvp.md** | C1 to C6, the Stage 3 rulings, the open questions assigned to #110 | Answered in "Open questions" (the three decisions it left to this spec are D6, the wasm status of `exitium_command`, and the headless server). |
 
 ### Gaps this spec found
@@ -461,6 +551,28 @@ The rule is enforced three ways.
 2. **By table.** `gui/actions.rs` declares `EDITOR_ACTIONS: &[EditorAction { id, label, tool }]`, one row per menu item, button, drag or paste the shell offers. Every panel issue adds its rows.
 3. **By test** (XT2, in `exitium_editor`'s tests): for every row, (a) `tool` exists in the schema the server reports and has an input schema; (b) the action is run through the sink in a headless app and the MCP binary runs the same tool with the same arguments in a second headless app; the two worlds, written by `write_scene`, are equal; (c) every registry command has either an `EDITOR_ACTIONS` row or an entry in an explicit `AGENT_ONLY` list with a reason (the reverse direction is not required: the agent may do more than the human). The test fails when a row names a tool the server does not report, so deleting an MCP tool, or adding a button without its tool, breaks CI.
 
+**Rows added by SP10.** `DataStore` and `PrefabStore` are not in the world, so check (b) also compares, for a data or prefab action, the text `data_get` returns for the touched guid (and `prefab_get` for a prefab), as well as the `write_scene` text. Queries need no row (check (c) is about commands). The panels of the Stage 5 SP8 issues add these rows; until a panel issue lands, its commands are in `AGENT_ONLY` with the reason "panel: SP8 (#149)".
+
+| Row id | Control | Tool |
+|---|---|---|
+| `data.new` | New data asset (type, path, optional base) | `data_create` |
+| `data.set` | Edit a field of a data asset | `data_set_field` |
+| `data.element` | Insert, remove, move, set or put a list or map element | `data_set_element` |
+| `data.revert` | Revert a field, or restore a ghost row (`key`) | `data_revert_field` |
+| `data.flatten` | Flatten a variant | `data_flatten` |
+| `data.save` | Save, and "Save anyway" (`overwrite`) | `data_save` |
+| `data.take_disk`, `data.keep_mine` | The two buttons of the conflict banner | `data_reload` |
+| `prefab.place` | Place a prefab (drag from the Assets panel, or a button) | `prefab_instantiate` |
+| `prefab.new` | Create a prefab or a variant; a prefab made from a selection then pushes `prefab.save` as a second action | `prefab_create` |
+| `prefab.save` | Save, or apply an instance to its prefab | `prefab_save` |
+| `prefab.revert` | Revert an override, or restore a ghost row (`key`) | `prefab_revert_override` |
+| `prefab.unpack` | Unpack an instance | `prefab_unpack` |
+| `prefab.flatten` | Flatten a variant (`deep` checkbox) | `prefab_flatten` |
+| `prefab.refresh` | Refresh one instance, or all outdated ones (no `entity`) | `prefab_refresh` |
+| `hierarchy.select_outermost` | Select outermost, on a nested badge | `editor_select` |
+
+`AGENT_ONLY` gains `data_remove` and `prefab_remove` with the reason "the MVP panels have no Remove button; a human removes an asset in the Assets panel (`asset_remove`), whose guard (AK1) refuses the same removals". A reorder or an add on a **live instance** is the existing `ecs_set_field` row, and "Open container" is view state with no action.
+
 ## Performance
 
 Proposals, like the roadmap's. Budgets are p50 on the min-spec reference runner (4 cores, 8 GB), release, one thread unless stated; criterion benches use the 5% gate (docs/benchmarks.md); absolute figures are provisional ceilings that the first benchmark PR may re-baseline with a note to the owner. The roadmap's round-trip budgets (one command in 50 ms at p95, a 1280x720 screenshot in 250 ms) are inputs.
@@ -472,10 +584,11 @@ Proposals, like the roadmap's. Budgets are p50 on the min-spec reference runner 
 | `ecs_spawn_entity`, 5 components, with bus bookkeeping | <= 25 us |
 | `undo` and `redo` of `ecs_set_field` | <= 2 us |
 | Despawn and undo of a 50-entity subtree, 4 components each | <= 2 ms |
+| Despawn and undo of one 20-node prefab instance (5 overrides), through `write_scene` text and `instantiate` | <= 1 ms |
 | `rewrite_live_references` after that undo, 10,000 components that hold an `Entity` | <= 20 ms |
 | History memory | <= 400 B per `ecs_set_field` entry; 1,000 entries or 16 MiB |
-| `schema.get`, 200 reflected types, 90 tools, cold | <= 25 ms; warm (same revision) <= 1 us |
-| Tool list payload, 90 tools | <= 100 KB (about 25,000 tokens), generic tools <= 1.5 KB each |
+| `schema.get`, 200 reflected types, 120 tools (the SP10 tally, see "Tool list"), cold | <= 30 ms; warm (same revision) <= 1 us |
+| Tool list payload, 120 tools | <= 130 KB (about 32,000 tokens), generic tools <= 1.5 KB each |
 | Boundary hook with no request and the GUI hidden | <= 15 us |
 | Tool work per boundary | <= 4 ms (`request_budget`); the rest waits one frame |
 | One command, MCP to world and back (loopback) | <= 50 ms at p95, including up to one frame of waiting |
@@ -484,12 +597,12 @@ Proposals, like the roadmap's. Budgets are p50 on the min-spec reference runner 
 | Editor frame (egui run), 2,000 entities, inspector with 10 components | <= 2.0 ms CPU; <= 0.3 ms with the panels hidden |
 | Overlay record (egui paint), a typical frame | <= 1.0 ms CPU |
 | `play_start`, 1,000 entities / 10,000 entities | <= 20 ms / <= 100 ms (scene write budget) |
-| `play_stop`, 1,000 entities / 10,000 entities | <= 30 ms / <= 150 ms (scene instantiate budget) |
+| `play_stop`, 1,000 entities / 10,000 entities | <= 30 ms / <= 150 ms (scene instantiate budget), plus `DataStore::end_play` with 100 edited entries <= 1 ms (`exitium_data/play/end_play/100_edited`) |
 | Log capture, one event after the level filter | <= 1 us; ring 4,096 entries, <= 1 MiB |
 | Idle server | 0 CPU (blocking reads), <= 64 KiB plus the log ring |
 | Added cost of `--features editor` with the panels hidden | <= 0.1 ms per frame |
 
-Benchmarks: `exitium_command/bus/{set_field,spawn_5,undo_redo_set_field}`, `exitium_command/json/{bind_component,write_component}`, `exitium_command/schema/build_tools`, `exitium_editor/frame/{inspector_10_components,hierarchy_2000}` (a headless `egui::Context`, no GPU) and `exitium_editor/server/decode_dispatch` (a pure function, not a socket, so the gate is stable). Complexity: the bus is O(1) per command plus the command's own work; history trimming is amortized O(1); the hierarchy rebuild is O(entities) and is throttled to 4 Hz above 10,000 entities.
+Benchmarks: `exitium_command/bus/{set_field,spawn_5,undo_redo_set_field}`, `exitium_command/json/{bind_component,write_component}`, `exitium_command/schema/build_tools`, `exitium_editor/undo/despawn_instance_20_nodes`, `exitium_editor/frame/{inspector_10_components,hierarchy_2000}` (a headless `egui::Context`, no GPU) and `exitium_editor/server/decode_dispatch` (a pure function, not a socket, so the gate is stable). Complexity: the bus is O(1) per command plus the command's own work; history trimming is amortized O(1); the hierarchy rebuild is O(entities) and is throttled to 4 Hz above 10,000 entities.
 
 **Stage 3 size, honest count.** jam-mvp.md estimated about 15 PRs (command bus 3, editor lane 6, MCP lane 4, hook 1, tests 1) and a critical path of 11. The real list below is 12 issues in the command crate, 13 in the editor, 4 in MCP (one of them Stage 4), 2 facade (FH0 and FH1) and 2 tests: 33 PRs. The critical path is about 12 + 13 + 1 (FH1) + 2 = 28, because the command crate is a serial chain that both lanes wait for (R3) and the editor lane is serial in one crate. FH0 is off the path (it needs only CB2 and the facade chain). The amendments AM1 to AM3 run beside the command chain. If the owner wants a shorter path, the first cuts are the Systems tab, the asset browser panel and `serial_*` text tools (each about one PR), not the bus.
 
@@ -500,7 +613,8 @@ Benchmarks: `exitium_command/bus/{set_field,spawn_5,undo_redo_set_field}`, `exit
 - **JSON and schema.** Every row of the serial JSON mapping table in both directions; `JSON -> reflect -> text` equals the text format on the serial golden files; the schema of every registered test type validates its own sample values; text-form types are `string`; golden schema files for a fixed test component set; a deterministic tool list (the same registry gives the same bytes).
 - **Protocol.** Golden JSON for every message above. Framing: a 16 MiB line is accepted and one byte more is refused; random bytes and every truncation never panic; nesting over 128 is an error. Handshake: wrong token, wrong protocol version, no hello within 5 s, an HTTP-looking first line, a second client (`busy`), idle drop. The listener is loopback (the test reads the bound address). Requests are answered in order of submission, a `Wait` reply arrives later than a later `Done` reply.
 - **Server and tools (headless app, std TCP client).** Every host tool through `tool.call`: scene save and load round trip (the second world's `write_scene` text equals the first's), unsaved-component warnings, `mark_member` on spawn and the Untitled scene, asset import and undo, `play_start`, `play_step`, `play_advance`, `play_stop` (the world equals the snapshot, new ids, selection remapped, history cleared), `render_screenshot` with a headless renderer (skipped without an adapter unless `EXITIUM_REQUIRE_GPU=1`, as render-v1.md), `log_tail`.
-- **GUI without a GPU.** A headless `egui::Context` runs every panel against a test world and a recording `ActionSink`: widgets exist for every `TypeInfo` kind; `range` makes a slider; `hidden` skips; `derived` and `readonly` are disabled; the asset picker lists only the requested kind; an edit pushes exactly one action with the right arguments.
+- **Data and prefab tools (Stage 5).** Every one of the 23 tools through `tool.call` in a headless app with `DataPlugin` and `PrefabPlugin`, with the result equal to the Rust API's as JSON (a test per tool); every query leaves counts, stamps and the reflective dump unchanged (`prefab_get { entity }` included). **Play:** each name in `REFUSED_IN_PLAY` returns `validation_failed` with the hint in Playing and in Paused and runs in Edit, and the test fails when a listed name is not a registered command; `data_set_field`, `data_reload`, `prefab_instantiate`, `prefab_unpack` and `prefab_refresh` run in Play; `play_start`, three data edits, a disk reload of a fourth entry, `play_stop`: the three are restored with their dirty state, the reloaded one keeps the disk value, and the result lists `restored` and `applied_pending`. **History:** an edit, a disk reload of the same guid (`DataChanged`) and `command_undo` does not undo that edit (its entry was dropped; with no other entry it returns `nothing_to_undo`), while an entry of another guid still undoes; a forced `StaleEdit` from `undo` drops the entry, returns `undo_failed` with the reason, and the next `command_undo` applies the entry below; the same for redo. **Instances:** despawn an instance, undo it: new ids, a fresh `InstanceOrigin`, stale entries kept, `scene_save` writes the same text and `prefab_refresh` works on it; despawn a node inside an instance, undo it: the whole instance comes back and every entity is remapped; a `Target(Entity)` on another entity points at the restored one; a counting hook on the reflected snapshot path shows no instance entity was captured component by component; `prefab_refresh`, undo, redo; `prefab_refresh` without an `entity` is one history step. **Scenes:** `scene_load` of a scene whose prefab is not loaded returns `prefabs_pending` with the guids, spawns nothing (entity count unchanged, Replace does not despawn the active scene), and succeeds once the prefabs are `Ready`; a prefab that fails gives `validation_failed`; `scene_save` of an instance with a stale override warns `StaleInstanceEntry` and writes it back, and with `drop_stale: true` drops it; a scene with an instance and no store fails with `PrefabStoreMissing`; `InstanceOrigin` gives no `UnsavedComponent` warning and is in `CommandConfig.internal_components`.
+- **GUI without a GPU.** A headless `egui::Context` runs every panel against a test world and a recording `ActionSink`: widgets exist for every `TypeInfo` kind; `range` makes a slider; `hidden` skips; `derived` and `readonly` are disabled; the asset picker lists only the requested kind; an edit pushes exactly one action with the right arguments. **List and map elements:** for a variant and for an instance, an added, a changed and a moved element each draw their marker; a removed element draws a ghost row in its base position and its restore button pushes `data_revert_field` or `prefab_revert_override` with the `key`; a row drag pushes `data_set_element { op: move }` on a data asset and `ecs_set_field` on an instance; an add whose key exists pushes nothing and shows "key exists"; an unkeyed list shows "replaced as a whole", no markers and no ghost rows, and its edit pushes the whole value. **Nested badge:** a `PrefabNested` node shows the badge, "Select outermost" pushes `editor_select` of the outermost root, and Refresh, Unpack and Revert are disabled on it.
 - **MCP crate.** A fake live server (a std TCP listener in the test) drives `exitium_mcp`: `initialize`, `tools/list` before and after connect, `list_changed` on a revision change, `tools/call` forwarding, error mapping with `isError`, an image block for a screenshot, `not_connected` with the hint, reconnect, ping. Ops tools against a tiny fixture project (a fake `cargo` shim, as the CLI tests do): argument validation, diagnostics parsing, `project_run` output capture and `project_stop`.
 - **End to end (XT1).** A headless app with `LiveControlPlugin`, the app, ecs, scene and assets plugins and test components; the **`exitium_mcp` binary as a subprocess**, driven by a small MCP client in the test (JSON lines on its stdin and stdout, no SDK). The script: `initialize`, `tools/list`, `ecs_spawn_entity` (three entities, one with a parent), `ecs_set_field`, `command_undo` and `command_redo`, `scene_save`; a second app loads that file through the MCP binary and `scene_save`s again; the two scene texts are equal. Finally `play_start`, `play_advance`, `play_stop`. **Finding the binary:** `tests/common/mcp_bin.rs` first honours the environment variable `EXITIUM_MCP_BIN` (an explicit override, used as is). Otherwise it **always** runs `$CARGO build -p exitium_mcp` once per test process (guarded by a `Once`, same profile and target directory; a no-op when the binary is fresh, so a stale binary from an earlier build is never driven against a newer protocol), then takes `current_exe()` (`target/<profile>/deps/<test>`), two parents up, plus `exitium_mcp` (`.exe` on Windows), and fails with the exact command to run if the file is still missing. The handshake's `protocol` number is also checked, so a mismatch fails with both numbers. `CARGO_BIN_EXE_*` is not available because the binary belongs to another package, and artifact dependencies are unstable, so this adds no edge and needs no `xtask` change.
 - **Drain in a shipped game (FH0).** A facade test builds an app with `DefaultPlugins` and no `editor` feature, `enqueue`s a command from a system, runs one frame, and sees it applied; before `attach_host`, `enqueue` returns `no_host`.
@@ -530,6 +644,8 @@ Not added, on purpose: `egui_dock` and `eframe` (no docking, no second window lo
 
 **Crate edges and manifest wiring** (intake 2): the edges in "Crate map and dependency graph"; `crates/exitium_command/` created (it does not exist yet) with `CLAUDE.md`, `[dependencies]` core, ecs, reflect, serial, serde, serde_json, dev `criterion` and the `[[bench]] name = "bus"`; `exitium_editor` and `exitium_mcp` `Cargo.toml` dependency tables as in the table above and the graph; `crates/exitium_mcp/src/main.rs` declared as the `exitium_mcp` binary (the library stays); the optional `exitium_command` dependency of `exitium_physics` and `exitium_ui`, plus a **dev-dependency on `exitium_command`** in both (their tests round-trip each command through its reflected schema, P15 and U13); facade: `exitium -> exitium_command` and `exitium -> exitium_editor` as an optional dependency with `[features] editor = ["dep:exitium_editor"]`.
 
+**Not in intake 2 (SP10, #206):** `exitium_editor -> exitium_data`. It is intake 3's edge (#158, C3; the data crate is a frozen crate, so the edge costs no parallelism), and only the Stage 5 data tools (DP3 onward) use it. The prefab tools and the instance codec need only `exitium_scene`, which the editor already has. No new crates.io dependency.
+
 **Other intake 2 edits this spec asks for:**
 - `xtask/src/ci.rs`: add `exitium_mcp` to `NATIVE_ONLY`; extend `FEATURE_CHECKS` with a native-only list so `("exitium", "editor")` runs clippy and test on the host and is **not** built for wasm32 (today `wasm()` builds every `FEATURE_CHECKS` entry for wasm32). Without it the facade's `editor` code is never compiled in CI.
 - `crates/exitium_reflect_derive/`: add `exitium_command` and `exitium_editor` to `ENGINE_CRATES` (both derive `Reflect` and depend on `exitium_reflect` directly, so the `crate_paths.rs` drift test fails until they are classified) and `exitium_mcp` to `NOT_DERIVE_USERS`. Intake 2 lists the derive crate under `Edits` for this, as assets-scene-export.md does.
@@ -542,7 +658,7 @@ Not added, on purpose: `egui_dock` and `eframe` (no docking, no second window lo
 3. **`clipboard` and its `image` subtree.** `egui-winit`'s `clipboard` feature adds `arboard` and, on Windows, the `image` crate (`png`, `bmp`). The tree passes the licence list, but `image` is a large crate the assets spec chose not to depend on. Recommendation: keep for the MVP (humans paste text forms), drop if review objects.
 4. **A game view in the editor, and pointer mapping.** The viewport shows only the scene view; the game's cameras draw under the panels (or not at all, with `draw_cameras_to_surface = false`). A game view needs `Camera2d` to target a texture and pointer coordinates mapped through the panel's rectangle. Recommendation: after the MVP, as a render amendment.
 5. **Docking and saved layouts.** Cut. `egui_dock` is a dependency and a design of its own. Recommendation: epic #6.
-6. **Tool count and context cost.** About 80 tools is about 25,000 tokens of schema in a client that loads them all. Mitigations built in: names-not-types schemas and `--groups`. If it is still too much, a two-level scheme (a `tool_search` meta tool that lists names and a `tool_call` that invokes one) is additive, because the tool table already lives in the MCP crate.
+6. **Tool count and context cost.** The SP10 re-check counts 112 live tools (120 with the ops tools), about 31,000 tokens of schema in a client that loads them all (under "Tool list": the ceiling is re-based to 120, with a rule and a trigger). Mitigations built in: names-not-types schemas and `--groups`. If it is still too much, a two-level scheme (a `tool_search` meta tool that lists names and a `tool_call` that invokes one) is additive, because the tool table already lives in the MCP crate.
 7. **`rmcp` risk.** `rmcp` is 3.x and moves with the MCP spec. MC1 begins with a 100-line spike of the two handler methods and `list_changed`; if the SDK cannot do dynamic tools, structured content or progress cleanly, the fallback is the hand-written server named in D7, and only `exitium_mcp` changes.
 8. **A minimized or occluded window.** Frames may stop, so a request waits. AM2 adds the wake handle; XT1 cannot test it (headless). A manual check on Windows is recorded in the ED2 PR.
 9. **History after Stop and scene Replace.** Cleared. A smarter remap (old entity to new by label) would keep it. Recommendation: not in the MVP.
@@ -570,31 +686,33 @@ Filed by the architect after this spec merges, into the Jam MVP milestone, with 
   - [ ] The registry registers the input and output types in the `TypeRegistry`; builds for wasm32 with no `cfg`.
   - [ ] `CLAUDE.md` created from the intake stub states the crate's rules (reflection only, no GUI types, no socket).
 
-**CB2. `feat(command): the bus (submit, undo, redo, journal)`** (about 550 lines). Blocked by `<intake-2>`, CB1.
+**CB2. `feat(command): the bus (submit, undo, redo, journal)`** (about 580 lines). Blocked by `<intake-2>`, CB1.
 - Footprint:
   - Edits: `crates/exitium_command/`
   - Governs: none
   - Hotspots: none
   - New crate edges: none
-- Adds `bus.rs`: `CommandBus`, `submit`, `submit_by_name`, `enqueue`, `drain`, `attach_host`, `undo`, `redo`, history caps, the journal, `Origin`, the `InSchedule` guard, the debug check that a failed command and a query change nothing (entity and archetype counts, change stamps and a reflective dump; the cursor `ecs_query_entities` mints is the one allowed exception), panic capture; `exitium_command/bus/*` benchmarks.
+- Adds `bus.rs`: `CommandBus`, `submit`, `submit_by_name`, `enqueue`, `drain`, `attach_host`, `undo`, `redo`, history caps, the journal, `Origin`, the failed-undo rule (the entry is dropped and `undo_failed` is returned), the `InSchedule` guard, the debug check that a failed command and a query change nothing (entity and archetype counts, change stamps and a reflective dump; the cursor `ecs_query_entities` mints is the one allowed exception), panic capture; `exitium_command/bus/*` benchmarks.
 - Acceptance criteria:
   - [ ] The bus tests of the Test plan that need no built-in command: undo and redo order, journal-only commands, redo stack rules, `InSchedule`, caps.
   - [ ] `enqueue` returns `no_host` until `attach_host`; after it, a test host that calls `drain` at its boundary applies queued commands in order, and a system's `enqueue` is applied at the next drain and never inside the run.
   - [ ] A query test command that mints a cursor passes the no-mutation check; one that stamps a component fails it.
   - [ ] `set_field`-shaped bench meets its budget; a panicking test command clears the history and returns `internal`.
+  - [ ] A test command whose `undo` returns `Err` is dropped from the stack, the call returns `undo_failed` with the reason and the hint, the entry below then undoes normally, and the same holds for redo; with `steps = 3` and a failure on the second, the first stays applied and `message` says "1 of 3".
 
-**CB3. `feat(command): gestures, batches and entity remap`** (about 450 lines). Blocked by `<intake-2>`, CB2.
+**CB3. `feat(command): gestures, batches, entity remap, the subtree codec seam and history dropping`** (about 600 lines). Blocked by `<intake-2>`, CB2.
 - Footprint:
   - Edits: `crates/exitium_command/`
   - Governs: none
   - Hotspots: none
   - New crate edges: none
-- Adds `merge` through `GestureId`, `batch` (atomic and not, `rollback_failed`), `EntityRemap`, `remap_reflected`, `remap_value` and `rewrite_live_references` (the registry's per-type "contains an `Entity`" set, computed once).
+- Adds `merge` through `GestureId`, `batch` (atomic and not, `rollback_failed`), `EntityRemap`, `remap_reflected`, `remap_value` and `rewrite_live_references` (the registry's per-type "contains an `Entity`" set, computed once), `Command::asset_guids` and `CommandBus::drop_history_for`, and the `SubtreeCodec` trait with `SubtreeText` ("Subtree snapshots for instances"; no implementation: the editor supplies it).
 - Acceptance criteria:
   - [ ] A gesture folds consecutive merging commands into one undo step; commands without a gesture never merge.
   - [ ] An atomic batch undoes its prefix on error, in reverse; a failing undo reports `rollback_failed` with what is left.
   - [ ] A remap rewrites `Entity` values in nested reflected fields and in skipped undo state through `remap`.
   - [ ] `rewrite_live_references` rewrites a `Target(Entity)`, a `Vec<Entity>` and an `Entity`-keyed map held by components and resources of other entities, touches no component whose type holds no `Entity`, and meets its budget row.
+  - [ ] `drop_history_for(guid)` removes the entries of both stacks whose `asset_guids()` names the guid (and no others), returns the count, and leaves the journal alone; a test command that returns a guid proves it.
 
 **CB4. `feat(command): SetField, InsertComponent and RemoveComponent`** (about 550 lines). Blocked by `<intake-2>`, CB3, #50, reflect #32 (path access).
 - Footprint:
@@ -602,22 +720,23 @@ Filed by the architect after this spec merges, into the Jam MVP milestone, with 
   - Governs: none
   - Hotspots: none
   - New crate edges: none
-- Adds `builtin/entity.rs` (part one), `RawJson` as a hand-written reflect `Value` kind, `SpawnHooks`, `CommandConfig`, `register_builtin`.
+- Adds `builtin/entity.rs` (part one), `RawJson` as a hand-written reflect `Value` kind, `SpawnHooks`, `CommandConfig` (`internal_components` and `subtree_codec: Option<Arc<dyn SubtreeCodec>>`), `register_builtin`.
 - Acceptance criteria:
   - [ ] Path and value are bound before any write; a rejected `ecs_set_field` leaves `Changed<T>` false and an accepted one sets it once.
   - [ ] Undo restores the previous field value, or removes an inserted component; `ecs_insert_component` with an empty value uses `ReflectDefault`.
   - [ ] Merging within a gesture; the schema of each command is derived from reflection (checked once CB9 lands).
 
-**CB5. `feat(command): SpawnEntity, DespawnEntity and Reparent`** (about 600 lines). Blocked by `<intake-2>`, CB4, #49 (hierarchy), #41 (`world.spawn(())`).
+**CB5. `feat(command): SpawnEntity, DespawnEntity and Reparent`** (about 650 lines). Blocked by `<intake-2>`, CB4, #49 (hierarchy), #41 (`world.spawn(())`).
 - Footprint:
   - Edits: `crates/exitium_command/`
   - Governs: none
   - Hotspots: none
   - New crate edges: none
-- Adds `builtin/entity.rs` (part two): spawn with components, parent and hooks; recursive despawn with a reflected subtree snapshot and the unreflected-component warning; reparent with a cycle check; all through the `run_system_once` helpers.
+- Adds `builtin/entity.rs` (part two): spawn with components, parent and hooks; recursive despawn with a reflected subtree snapshot and the unreflected-component warning, **asking `CommandConfig.subtree_codec` first** (a `Some` from `capture` replaces the reflected snapshot, and the undo despawns `SubtreeText.root` and calls `restore`, with the remap built from `SubtreeText.entities`); reparent with a cycle check; all through the `run_system_once` helpers.
 - Acceptance criteria:
   - [ ] Despawn then undo restores the subtree (components, parents, sibling order) with new ids, a later command on an old id works through the remap, and a `Target(Entity)` on another entity points at the respawned entity again.
   - [ ] `SpawnHooks` run once per spawned entity; `CommandConfig.internal_components` silences the warning for listed types.
+  - [ ] With a test `SubtreeCodec` installed, a despawn whose `capture` returns `Some` is undone by `restore` (not by the reflected snapshot), the zip of `entities` with the restore result is the remap (a later command on an old id works), and with no codec or a `None` the reflected path is unchanged.
   - [ ] `Parent` and `Children` stay consistent after every command and every undo (a property test).
 
 **CB6. `feat(command): resource and event commands`** (about 350 lines). Blocked by `<intake-2>`, CB5, ecs-scheduler.md item 13.
@@ -663,7 +782,7 @@ Filed by the architect after this spec merges, into the Jam MVP milestone, with 
 - Adds `schema.rs`: JSON Schema 2020-12 from `TypeInfo` and attributes, `ToolDef` list from the registry with the names-not-types rule, schema revision, caching; `exitium_command/schema/build_tools`.
 - Acceptance criteria:
   - [ ] Golden schemas for a fixed test set; every registered type's schema accepts its own serialized sample; text-form types are `string`.
-  - [ ] The tool list is byte-identical for the same registry; the budget rows for a 90-tool registry hold.
+  - [ ] The tool list is byte-identical for the same registry; the budget rows for a 120-tool registry hold (the tally under "Tool list").
 
 **CB10. `feat(command): wire protocol types, framing and discovery path`** (about 450 lines). Blocked by `<intake-2>`, CB9.
 - Footprint:
@@ -943,6 +1062,106 @@ Filed by the architect after this spec merges, into the Jam MVP milestone, with 
   - [ ] Every `EDITOR_ACTIONS` row passes checks (a) and (b); every registry command is in a row or in `AGENT_ONLY` with a reason.
   - [ ] Removing a registered tool, or adding a row naming a missing tool, fails the test (shown once in the PR).
 
+### Stage 5: data and prefab tools (`exitium_editor`, SP10; Footprint: Edits `crates/exitium_editor/`; Governs none; Hotspots none; New crate edges none)
+
+Added by the SP10 amendment (#206). Filed by the architect when this amendment merges, with the `file-issue` skill, `area:editor`, role `impl-editor-tools`. The edge `exitium_editor -> exitium_data` is intake 3's (`<intake-3>` is #158), so **every issue below is `Blocked by <intake-3>`** and by the editor lane's last issue (ED13) and XT2, and each is `Blocked by` the one before it (one crate, one issue in flight). The command-crate parts (CB2, CB3, CB4, CB5 above) land first: DP2 needs CB5, DP4 needs CB3. The common criteria of the Stage 3 list apply, and each issue puts its new commands in `AGENT_ONLY` with the reason "panel: SP8 (#149)" until SP8's panel issues move them to rows. Ordering: SP8 (#149) is ordered after SP10, and its panel issues (below) are `Blocked by` these.
+
+**DP1. `feat(editor): scene tools pass prefabs`** (about 350 lines). Blocked by `<intake-3>`, XT2, SV3b, FD2.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Changes `tools/scene.rs`: `scene_load`, `scene_validate` and `scene_save` read the `PrefabStore` (`None` when the resource is absent) and pass it as `prefabs`; `scene_load` requests missing prefabs and returns `prefabs_pending` before it changes anything; `scene_save` gains `drop_stale`; the load and save results carry `StaleInstanceEntry` and the other instance warnings; `scene_save` calls `note_own_write`; `play_start` writes its snapshot with the store.
+- Acceptance criteria:
+  - [ ] A scene with an instance of an unloaded prefab: `scene_load` returns `prefabs_pending` with the guids, the entity count is unchanged (also for Replace), and the retry after the prefabs are `Ready` loads; a failed prefab is `validation_failed` naming `PrefabFailed`.
+  - [ ] `scene_save` of an instance with a stale override warns `StaleInstanceEntry` and writes the entry back; with `drop_stale: true` it is dropped and `StaleEntryDropped` is reported; with no store a scene holding an instance is `PrefabStoreMissing`.
+  - [ ] `scene_validate` validates an instance with the store, requests a missing prefab and changes nothing; `play_start` then `play_stop` restores a scene with instances.
+
+**DP2. `feat(editor): the instance subtree codec`** (about 450 lines). Blocked by `<intake-3>`, DP1, CB5, SV3b, FD2.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds the `SubtreeCodec` implementation (`write_scene` with `SaveScope::Entities`, `ParsedScene::parse`, `instantiate`), installs it in `CommandConfig.subtree_codec` from `EditorPlugin`, reads `INTERNAL_COMPONENTS` (which FD2 extends with `exitium_scene::InstanceOrigin`) into `CommandConfig.internal_components`, and adds `exitium_editor/undo/despawn_instance_20_nodes`.
+- Acceptance criteria:
+  - [ ] Despawn then undo of an instance: new ids, a fresh `InstanceOrigin`, stale entries kept, `scene_save` writes the same text as before the despawn; a `Target(Entity)` on another entity points at the restored entity.
+  - [ ] Despawn of a node inside an instance, then undo, restores the whole instance (the outermost root) and remaps every entity; a subtree that mixes an instance and ordinary children comes back whole.
+  - [ ] A counting hook on the reflected snapshot path shows no instance entity is captured component by component; `ecs_get_entity` lists no `InstanceOrigin` under `unreflected`; the benchmark meets its budget row.
+
+**DP3. `feat(editor): data queries`** (about 350 lines). Blocked by `<intake-3>`, DP2, DA9, FD1, ED5.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/data.rs` (part one): `data_types` (names, fields, schema, `Default`, the `list_key` fields), `data_list` (filters: type, base, state), `data_get` (the resolved value as text, base, overrides with element ops, stale entries and warnings, state, last error, parked disk text), `data_find_references` (data assets, prefabs and scenes, through AK1's `find_references`).
+- Acceptance criteria:
+  - [ ] Each query returns data equal to the Rust API's, as JSON (a test per tool), and changes nothing (the bus check).
+  - [ ] `data_get` of a variant shows the overrides and the stale entries; of a conflicted entry, the parked text; a `Waiting` and a `Failed` entry show their state and error.
+
+**DP4. `feat(editor): data edit tools with undo`** (about 550 lines). Blocked by `<intake-3>`, DP3, CB3.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/data.rs` (part two): `data_set_field`, `data_set_element`, `data_revert_field`, `data_flatten`, `data_reload`, each undone by its `DataEdit` and returning the guid from `asset_guids`; the live-control hook's reading of `DataChanged` and `PrefabChanged` and its `drop_history_for` calls; the `StaleEdit` to `undo_failed` mapping.
+- Acceptance criteria:
+  - [ ] Each command applies, undoes and redoes (edit, save, undo leaves the entry dirty); `data_set_element` on a variant appends an op with compaction, on a list with no key is refused (`OpsUnavailable`), and a duplicate key is refused (`KeyInSet`).
+  - [ ] `data_reload { take_disk: true }` applies parked text (undoable) or requests a reload; `take_disk: false` drops the parked text.
+  - [ ] A disk reload of a guid drops that guid's entries and no others; a forced `StaleEdit` drops the entry and returns `undo_failed`; all five commands run in Play and are reverted on Stop.
+
+**DP5. `feat(editor): data file tools, the Play guard and the data journal`** (about 500 lines). Blocked by `<intake-3>`, DP4, ED6.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/data.rs` (part three): `data_create` (render, write, register, `note_own_write`, `DataStore::create`; undo removes both), `data_save` (`overwrite`, `drop_stale`, `DiskChanged`), `data_remove` (refused while a variant or an asset names it, with the list); `refuse_in_play` and `REFUSED_IN_PLAY` in `tools/play.rs`; `begin_play` and `end_play` in `play_start` and `play_stop`.
+- Acceptance criteria:
+  - [ ] The three commands and their undo; `data_create` leaves no in-memory-only entry when the file write fails; an own write is not reported back as a reload; `data_save` with parked disk text is `DiskChanged` and works with `overwrite`.
+  - [ ] The Play test of the Test plan: `REFUSED_IN_PLAY` lists the commands registered so far and each is refused in Playing and Paused; `play_start`, edits, a reload, `play_stop` restore as specified, and the result lists `restored` and `applied_pending`.
+
+**DP6. `feat(editor): prefab queries and prefab_instantiate`** (about 400 lines). Blocked by `<intake-3>`, DP5, SV4b, FD2.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/prefab.rs` (part one): `prefab_list`, `prefab_get` (records, flat nodes, nested roots, patch, warnings, stale entries and, with `entity`, the instance's overrides per node and the outermost instance), `prefab_find_references`, `prefab_instantiate` (optional parent, root components, `scene`; undo despawns, redo instantiates again).
+- Acceptance criteria:
+  - [ ] Each query equals the Rust API as JSON and changes nothing; `prefab_get { entity }` shows element ops as ops and nested nodes' overrides, and changes no component.
+  - [ ] `prefab_instantiate` equals an instance record with an empty patch, a node of a subtree being edited makes a nested prefab, undo despawns it, and the tool runs in Play.
+
+**DP7. `feat(editor): prefab_revert_override, prefab_unpack and prefab_refresh`** (about 450 lines). Blocked by `<intake-3>`, DP6, SV4a.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/prefab.rs` (part two): the three commands. Revert takes an entity, a component, an optional path and an optional `key`; unpack takes `recursive` and reports `dropped_stale`; refresh takes an optional `entity` (none: every outdated instance, one history step), captures through the codec before it calls `refresh`, and undoes through `restore`.
+- Acceptance criteria:
+  - [ ] Revert restores the base value, or only that element with `key`, and undoes; a nested root is refused with `NestedInInstance` and names the outermost instance.
+  - [ ] Unpack and its undo restore the components, `InstanceOrigin` included; refresh keeps a user-changed field, undo restores the instance on the old version after the prefab changed again, and `RefreshUnavailable` is reported for an untracked instance.
+
+**DP8. `feat(editor): prefab file tools`** (about 500 lines). Blocked by `<intake-3>`, DP7, SV3d.
+- Footprint:
+  - Edits: `crates/exitium_editor/`
+  - Governs: none
+  - Hotspots: none
+  - New crate edges: none
+- Adds `tools/prefab.rs` (part three): `prefab_create` (root or variant; writes first, registers after, `PrefabEdit` undo), `prefab_save` (`write_prefab` or `write_prefab_variant`, `drop_stale`, nested records, `note_own_write`), `prefab_flatten` (`deep`), `prefab_remove` (refused while a variant, a container or a loaded scene's instance uses it); their names join `REFUSED_IN_PLAY`.
+- Acceptance criteria:
+  - [ ] Each command, its undo (`StaleEdit` is `undo_failed`) and the refusal lists; no in-memory-only prefab after a failed write.
+  - [ ] All four are refused in Playing and Paused; the Play test of DP5 covers all seven names, and removing a name from `REFUSED_IN_PLAY` fails it.
+
+**Panel issues (filed by SP8, #149, `Blocked by` DP5 and DP8 and ED11).** Fixed here so SP8 does not reopen them; each moves its commands from `AGENT_ONLY` to `EDITOR_ACTIONS` rows (the table under "Parity test") and adds the action test of the Test plan.
+- **DG1. Data Asset panel** (about 600 lines): list, inspector with markers, base picker in the New dialog, Flatten, Save, the conflict banner. Criteria: each control pushes the row's tool with the right arguments; the banner shows when `DataStatus.conflicts` names the entry.
+- **DG2. List and map element widget** (about 500 lines): markers, ghost rows with restore, drag to reorder, key-uniqueness check, "replaced as a whole". Criteria: the "List and map elements" cases of the GUI test.
+- **DG3. Prefab panel and badges** (about 600 lines): instance icon, override dot, "outdated" marker, Refresh, Unpack, Revert, Flatten, Save, the nested badge with Select outermost and Open container. Criteria: the "Nested badge" cases, and a nested root disables the three commands that `NestedInInstance` refuses.
+
 ## Downstream adjustments
 
 Applied by the architect when this spec merges. The amendment issues **AM1 to AM9** are filed as issues (`status:needs-approval`, one crate or one exact spec file each, into the Jam MVP milestone) with the Footprints below; none is filed yet. A spec-amendment issue has `Edits` set to its spec file and `Governs` set to the crates it decides, so it never runs beside work on those crates (`factory-run`, Footprint). The last bullets edit existing issue bodies. Amendments to merged specs live in AM5, AM6 and AM9 (and AM1, AM2/AM3, AM8), so every supersession is recorded in a file that has a Footprint.
@@ -1014,6 +1233,8 @@ Applied by the architect when this spec merges. The amendment issues **AM1 to AM
   - Governs: `crates/exitium_assets/, crates/exitium_audio/, crates/exitium_scene/, crates/exitium_cli/`
   - Hotspots: none
   - New crate edges: none
+
+**SP10 (#206, applied in this amendment).** The data and prefab tools, the Play refusals, the failed-undo and disk-reload history rules, the instance codec and the scene tools' `prefabs` are specified above, and the Stage 5 issues DP1 to DP8 carry them; CB2, CB3, CB4 and CB5 gained the bus parts (the failed-undo drop, `asset_guids`, `drop_history_for`, the `SubtreeCodec` seam). What is left for others: the facade's FD2 lists `exitium_scene::InstanceOrigin` in `INTERNAL_COMPONENTS` (its own acceptance criterion), `data-assets-prefabs.md` is unchanged, and SP8 (#149) builds the panels (DG1 to DG3) and totals the tool tally again, adding the rows it owns (`physics_debug_draw`, the profiler and tasks tools). The Jam text's "about 80 tools" is replaced by the tally under "Tool list".
 
 **Other edits to existing issue bodies (no new issue).**
 - **ecs-scheduler.md and ecs-storage-queries.md.** The commands they list "for the bus" are CB4 to CB6 and the read tools are CB11 and CB12. #50 and ecs-scheduler.md item 13 are real predecessors of CB1.

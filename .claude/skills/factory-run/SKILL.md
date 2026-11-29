@@ -14,7 +14,7 @@ You are the orchestrator. You coordinate subagents; you do not implement. All `g
 
 ## 2. Intake
 
-- Issues labelled `status:needs-approval`: spawn `issue-approver` once, with the list.
+- Issues labelled `status:needs-approval`, except `type:epic` issues: if there are any, spawn `issue-approver` once, with the list. List them with `T issue list --label status:needs-approval --search "-label:type:epic"`. Epics are long-lived roadmap checklists, not one-PR work items, so nobody approves or rejects them (see `issue-approver`).
 - `status:approved` issues without a `role:*` label, without a `## Footprint`, or with a footprint that fails the concreteness test in step 3, "Footprint" (apply it here, in this pass): spawn `triage` once, with the list. For each vague footprint, name the vague entries in the prompt.
 
 ## 3. Pick work

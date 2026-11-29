@@ -321,14 +321,29 @@ fn removed_error(detail: &str) -> String {
 }
 
 pub fn compare(args: &[String]) -> Result<(), String> {
-    let threshold = match args.first() {
-        Some(value) => value
-            .parse::<f64>()
-            .map_err(|_| format!("threshold must be a number, got {value:?}"))?,
-        None => DEFAULT_THRESHOLD_PERCENT,
-    };
+    let threshold = parse_threshold(args.first().map(String::as_str))?;
     let criterion_dir = target_dir()?.join("criterion");
     compare_dir(&criterion_dir, threshold, removal_allowed())
+}
+
+/// Parses `bench-compare`'s threshold argument in percent, or returns the
+/// default when there is none.
+///
+/// A non-finite threshold is refused. NaN compares false with every change and
+/// no finite change exceeds infinity, so either would pass every regression.
+/// A negative threshold is allowed because it only makes the gate stricter:
+/// `-2` fails every benchmark that is not at least 2% faster at HEAD.
+fn parse_threshold(arg: Option<&str>) -> Result<f64, String> {
+    let Some(value) = arg else {
+        return Ok(DEFAULT_THRESHOLD_PERCENT);
+    };
+    match value.parse::<f64>() {
+        Ok(threshold) if threshold.is_finite() => Ok(threshold),
+        Ok(_) => Err(format!(
+            "threshold must be a finite number of percent, got {value:?}"
+        )),
+        Err(_) => Err(format!("threshold must be a number, got {value:?}")),
+    }
 }
 
 /// `bench-compare` on the rounds saved under `criterion_dir`.
@@ -800,6 +815,35 @@ mod tests {
     fn threshold_boundary() {
         assert!(!flags(&rounds(&[1.0], &[1.049]), 5.0));
         assert!(flags(&rounds(&[1.0], &[1.051]), 5.0));
+    }
+
+    #[test]
+    fn threshold_defaults_and_parses_finite_numbers() {
+        assert_eq!(parse_threshold(None), Ok(DEFAULT_THRESHOLD_PERCENT));
+        assert_eq!(parse_threshold(Some("3")), Ok(3.0));
+        assert_eq!(parse_threshold(Some("-2.5")), Ok(-2.5));
+        assert!(parse_threshold(Some("five")).is_err());
+        assert!(parse_threshold(Some("")).is_err());
+    }
+
+    #[test]
+    fn non_finite_threshold_is_refused() {
+        for value in ["NaN", "nan", "inf", "-inf", "infinity", "+Infinity"] {
+            let err = parse_threshold(Some(value)).unwrap_err();
+            assert!(
+                err.contains("finite"),
+                "unexpected error for {value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_threshold_only_makes_the_gate_stricter() {
+        // 1% faster at HEAD passes a 0% threshold and fails a -2% one.
+        let faster = rounds(&[1.0], &[0.99]);
+        assert!(!flags(&faster, 0.0));
+        assert!(flags(&faster, -2.0));
+        assert!(gate(&[faster], &[], -2.0, true).is_err());
     }
 
     #[test]

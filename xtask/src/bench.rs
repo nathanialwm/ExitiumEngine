@@ -98,7 +98,7 @@ pub fn bench_ci(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{ROUNDS_ENV} must be a positive integer, got {value:?}"))?,
         Err(_) => ROUNDS,
     };
-    let allow_removed = std::env::var(ALLOW_REMOVED_ENV).is_ok_and(|v| v == "true" || v == "1");
+    let allow_removed = removal_allowed();
     let target_dir = target_dir()?;
     let criterion_dir = target_dir.join("criterion");
     let worktree = target_dir.join("bench-base");
@@ -195,15 +195,7 @@ fn run_rounds(checkouts: &Checkouts, rounds: usize, allow_removed: bool) -> Resu
     }
     measure(checkouts, Pass::First, rounds, None)?;
     let first = collect_rounds(&checkouts.criterion_dir, Pass::First)?;
-    if !allow_removed {
-        let missing = missing_at_head(&first);
-        if !missing.is_empty() {
-            return Err(removed_error(&format!(
-                "no HEAD result for: {}",
-                missing.join(", ")
-            )));
-        }
-    }
+    check_removed(&first, allow_removed)?;
     let flagged: Vec<&str> = first
         .iter()
         .filter(|b| flags(b, DEFAULT_THRESHOLD_PERCENT))
@@ -299,12 +291,32 @@ fn missing_at_head(benches: &[Rounds]) -> Vec<&str> {
         .collect()
 }
 
+/// True when [`ALLOW_REMOVED_ENV`] opts out of the removal check.
+fn removal_allowed() -> bool {
+    std::env::var(ALLOW_REMOVED_ENV).is_ok_and(|v| v == "true" || v == "1")
+}
+
+/// Fails if a benchmark has first-pass base rounds but no HEAD rounds, unless
+/// `allow_removed`. `bench-ci` and `bench-compare` both run it, so neither
+/// passes a removed benchmark without the opt-in.
+fn check_removed(first: &[Rounds], allow_removed: bool) -> Result<(), String> {
+    let missing = missing_at_head(first);
+    if allow_removed || missing.is_empty() {
+        return Ok(());
+    }
+    Err(removed_error(&format!(
+        "no HEAD result for: {}",
+        missing.join(", ")
+    )))
+}
+
 /// A removed or renamed benchmark could hide a regression, so it fails the gate
 /// unless the PR opts out.
 fn removed_error(detail: &str) -> String {
     format!(
         "benchmarks that ran on the base are missing at HEAD ({detail}). \
-         If that is intended, add the `bench:removal-ok` label to the PR."
+         If that is intended, add the `bench:removal-ok` label to the PR \
+         (locally, set {ALLOW_REMOVED_ENV}=1)."
     )
 }
 
@@ -316,8 +328,14 @@ pub fn compare(args: &[String]) -> Result<(), String> {
         None => DEFAULT_THRESHOLD_PERCENT,
     };
     let criterion_dir = target_dir()?.join("criterion");
-    let first = collect_rounds(&criterion_dir, Pass::First)?;
-    let confirm = collect_rounds(&criterion_dir, Pass::Confirm)?;
+    compare_dir(&criterion_dir, threshold, removal_allowed())
+}
+
+/// `bench-compare` on the rounds saved under `criterion_dir`.
+fn compare_dir(criterion_dir: &Path, threshold: f64, allow_removed: bool) -> Result<(), String> {
+    let first = collect_rounds(criterion_dir, Pass::First)?;
+    check_removed(&first, allow_removed)?;
+    let confirm = collect_rounds(criterion_dir, Pass::Confirm)?;
     gate(&first, &confirm, threshold, false)
 }
 
@@ -335,7 +353,8 @@ struct Rounds {
 
 impl Rounds {
     /// Relative change of the median HEAD round against the median base round
-    /// (0.05 = 5% slower). `None` when one side has no rounds.
+    /// (0.05 = 5% slower). `None` when one side has no rounds. A base median of
+    /// 0 makes it NaN (0 / 0) or infinite (x / 0).
     fn change(&self) -> Option<f64> {
         Some(median(&self.head)? / median(&self.base)? - 1.0)
     }
@@ -354,10 +373,14 @@ fn median(times: &[f64]) -> Option<f64> {
 }
 
 /// True if one pass shows the benchmark slower than the threshold.
+///
+/// A change that is not finite (NaN or infinite) counts as flagged. It cannot
+/// show the benchmark is within the threshold, and NaN compares false with
+/// everything, so without this check a regression on it would pass the gate.
 fn flags(bench: &Rounds, threshold_percent: f64) -> bool {
     bench
         .change()
-        .is_some_and(|change| change * 100.0 > threshold_percent)
+        .is_some_and(|change| !change.is_finite() || change * 100.0 > threshold_percent)
 }
 
 /// The rule: a benchmark regressed when the first pass flags it and the confirm
@@ -785,6 +808,22 @@ mod tests {
         assert_eq!(rounds(&[1.0], &[]).change(), None);
     }
 
+    #[test]
+    fn non_finite_change_is_flagged() {
+        let nan = rounds(&[0.0, 0.0, 0.0], &[0.0, 0.0, 0.0]);
+        let infinite = rounds(&[0.0, 0.0, 0.0], &NOISE);
+        assert!(nan.change().is_some_and(f64::is_nan));
+        assert!(infinite.change().is_some_and(f64::is_infinite));
+        for bench in [&nan, &infinite] {
+            assert!(flagged(bench));
+            assert!(regressed(bench, None, 5.0));
+            // A non-finite confirm pass cannot clear a first-pass flag.
+            assert!(regressed(&rounds(&NOISE, &slower(1.10)), Some(bench), 5.0));
+        }
+        let err = gate(&[nan], &[], 5.0, true).unwrap_err();
+        assert!(err.contains("regressed"), "unexpected error: {err}");
+    }
+
     fn write_estimates(dir: &Path, bench: &str, round: &str, median: f64) {
         let round_dir = dir.join(bench).join(round);
         fs::create_dir_all(&round_dir).unwrap();
@@ -883,6 +922,31 @@ mod tests {
             let err = gate(&[slow], &[half_written], 5.0, false).unwrap_err();
             assert!(err.contains("regressed"), "unexpected error: {err}");
         }
+    }
+
+    #[test]
+    fn bench_compare_fails_on_a_benchmark_missing_at_head() {
+        let dir = temp_dir("compare-removed");
+        let write = |bench: &str, rounds: &[&str]| {
+            write_info(&dir, bench);
+            for round in rounds {
+                write_estimates(&dir, bench, round, 10.0);
+            }
+        };
+        write("g/kept", &["base-1", "head-1"]);
+        let kept_only = compare_dir(&dir, 5.0, false);
+        write("g/removed", &["base-1"]);
+        let refused = compare_dir(&dir, 5.0, false);
+        let allowed = compare_dir(&dir, 5.0, true);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(kept_only.is_ok(), "{kept_only:?}");
+        let err = refused.unwrap_err();
+        assert!(
+            err.contains("missing at HEAD") && err.contains("g/removed"),
+            "unexpected error: {err}"
+        );
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 
     #[test]

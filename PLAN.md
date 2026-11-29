@@ -89,7 +89,7 @@ Issue (owner / agent-filed)
   → Perf Agent runs benches when hot paths changed
   → PR opened (Conventional Commit title, linked issue)
   → CI (all jobs required) + Reviewer (Sonnet 5.5 high) posts `factory/ai-review` status
-  → human-gate check: only PRs escalated with `needs-human` (three failed review rounds) need the owner's `human-approved` (ADR-0005, ADR-0008)
+  → human-gate check: only PRs escalated with `needs-human` (three failed review rounds) need the owner's `human-approved` on the head, which replaces the AI review (ADR-0005, ADR-0008, ADR-0009)
   → auto-merge (squash)
   → Docs & Graph Maintainer refreshes docs, MCP docs and the graph
   → notifications (GitHub + Claude push)

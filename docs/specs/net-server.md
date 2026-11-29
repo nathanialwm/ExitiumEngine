@@ -777,7 +777,7 @@ NE1 starts after CG1 (the net crate's `plugin` feature depends on `exitium_comma
 
 **NE11. `feat(net): plugins, NetConfig, NetStatus, handshake and the connect lifecycle`** (about 600 lines; high-risk review: security). Blocked by `<intake-3>`, NE10, NE4.
 - Footprint: Edits `crates/exitium_net/`; Governs none; Hotspots none; New crate edges none.
-- Adds `NetClientPlugin` and `NetServerPlugin` (sets and ordering, `NET_RECV`, `NET_SEND`), `NetConfig`, `NetStatus`, `NetStats`, `NetConditions`, the `Hello`, `Welcome`, `Reject` and `Kick` messages, `ClientConnected`, `ClientDisconnected`, `NetServer` and its `kick` and `assign_owner`, despawn on disconnect.
+- Adds `NetClientPlugin` and `NetServerPlugin` (sets and ordering, `NET_RECV`, `NET_SEND`), `NetConfig`, `NetStatus`, `NetStats`, `NetConditions`, the `Hello`, `Welcome`, `Reject` and `Kick` messages, `ClientConnected`, `ClientDisconnected`, `NetServer` and its `kick` and `assign_owner`, despawn on disconnect, the `net_config_lock` system and `NetWarning::ConfigLocked`.
 - Acceptance criteria:
   - [ ] The "Connection and handshake" steps run end to end over `LoopbackIo`: connect, `Hello`, `Welcome`, the first full snapshot, `Synced` within 20 ticks.
   - [ ] Each `RejectReason` is produced by its cause and shown in `NetStatus`; a client with no `Hello` is kicked in 5 s; `SchemaMismatch` lists the differing type names; `Unsecure` rules hold.

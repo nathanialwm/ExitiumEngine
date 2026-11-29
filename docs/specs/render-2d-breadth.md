@@ -39,19 +39,19 @@ What the five features need, in one sentence each:
 
 | Id | Decision | Why |
 |---|---|---|
-| D1 | The camera applies a **projection to an item's translation only**, never to its linear part. `Isometric` and `TopDown` cameras project the ground position (plus a height offset); sprite art is never sheared. | Iso art is drawn already projected. Physics, tilemaps and game logic keep ground-plane coordinates, so a rapier circle stays a circle. |
-| D2 | `CameraMode { Sidescroller, TopDown, Isometric }` picks `(projection, DepthMode)`. `Sidescroller` is v1's behaviour (`DepthMode::Z`, no projection) and the default. | Old scenes and every v1 test are unchanged. The mode name is the contract the editor, MCP and samples use. |
+| D1 | The camera applies a **projection to an item's translation only**, never to its linear part. `Isometric` and `TopDown` cameras project the ground position (plus a height offset); sprite art is never sheared. This spec is the **authority on the isometric projection**: one formula, in cell units, `+x` right and down, a larger `x + y` nearer and lower on screen ("Camera modes and depth sorting"). | Iso art is drawn already projected. Physics, tilemaps and game logic keep ground-plane coordinates, so a rapier circle stays a circle. One authority means the tilemap tool, the camera and a click agree on every cell. |
+| D2 | `CameraMode { Sidescroller, TopDown, Isometric }` picks `(projection, DepthMode)`. `Sidescroller` is v1's behaviour (`DepthMode::Z`, no projection) and the default. **The isometric cell size (`cell`), the diamond size (`tile`) and `level_height` are fields of the mode**, with one default each. | Old scenes and every v1 test are unchanged. The mode name is the contract the editor, MCP and samples use. One setting per number, so a map and a camera cannot disagree about which wins. |
 | D3 | Depth formulas live in `DepthMode::{Z, YSort, Iso}` and produce an `f32` that goes into the unchanged H1 key (layer 16 \| depth 32 \| hint 16). Height is a `Sprite.height` in levels. | H1 promised "no new key bits". `layer` stays the coarse plane, so a sidescroller's parallax planes and an iso game's ground and prop layers keep working. |
 | D4 | Virtual resolution is a pooled **`Nearest` render texture** of `resolution + 2` pixels per side, drawn by an ordinary `Pass::Camera` and shown by a new `Pass::Fullscreen` blit. `plan_passes` emits the pair. | H4 settled the target and the pass slot. The pair needs no new frame-plan rule: `plan_frame` is already generic over a pass's target. |
 | D5 | **Sub-pixel camera:** the scene is rendered with its view translation snapped to a whole virtual pixel; the leftover (at most half a virtual pixel) is applied at the blit as a whole-physical-pixel shift. The one-pixel margin of the target supplies the edge texels. | The standard way to scroll pixel art smoothly while every virtual pixel stays one solid colour. |
 | D6 | **Indexed colour** keeps indices in a `ColorSpace::Linear`, `Nearest` texture (`R` = index, `A` = 255 or 0). A **built-in palette material** (an ordinary H5 material) reads the colour with `textureLoad` from a 256 x rows palette texture; the row comes from the instance `user` word. | Exact indices need no sampling. It reuses H5 (group 3, the `user` word), so palette swap is one material, one batch key and no new vertex data. |
 | D7 | **Lighting is tiled forward in the sprite fragment shader.** The CPU culls lights per pass, ranks and caps them, and bins them into 64-pixel tiles; the shader loops over the tile's lights. There is no `Pass::Lights`, no G-buffer and no HDR target. | Cost scales with the lights that cover a pixel, not with all lights. Alpha-blended sprites light correctly. Text, debug lines and the UI stay unlit with no extra attachments. glyphon cannot write a second attachment, which rules out a G-buffer. |
-| D8 | **`aseprite-loader` 0.4.2** parses Aseprite files. `asefile` is rejected. | Last release Feb 2026 against Mar 2024; no `image` dependency; MIT OR Apache-2.0; compiles for `wasm32` (checked, "Dependencies and wiring"). |
+| D8 | **`aseprite-loader` 0.4.2 supplies only the container parser** (`binary::file::parse_file`) and `loader::decompress`. Our decoder validates the file first and does its own compositing. It never calls the crate's `AsepriteFile::load`, `render_frame` or `load_image`. `asefile` is rejected. | Last release Feb 2026 against Mar 2024; no `image` dependency; MIT OR Apache-2.0; compiles for `wasm32` (checked, "Dependencies and wiring"). The crate's high-level API panics on bad input, allocates from declared cel sizes and mis-indexes layers when a tilemap layer exists ("Aseprite import and the asset pipeline"), so a corrupt file would kill a worker or the web page. |
 | D9 | A decoded Aseprite file is one `Payload::Aseprite` (grid atlas, frames, tags, slices, optional palette). The glue inserts the atlas **together with its metadata** through the texture upload queue, so the metadata and the pixels change in the same step. | Rule 1 of the reload rules: no system sees half of a swap. A sheet whose atlas upload is deferred by the per-frame cap must not show new frame rectangles on the old image. |
-| D10 | User shaders are **`.wgsl` files of kind `Text`** (SP4 said so), taken by the shader glue with `take_loaded_guid`. A user module may hold only functions, structs and constants, and no loops. The engine appends its template and validates with naga before any GPU call. | `Text` is shared with `.ui` and `.txt`, which is exactly the case `take_loaded_guid` exists for. The sandbox rules make an author-supplied shader unable to hang the GPU or read engine memory. |
+| D10 | User shaders are **`.wgsl` files of kind `Text`** (SP4 said so), taken by the shader glue with `take_loaded_guid`. A user module may hold only functions, structs and constants, with no loops, no global access and a bounded call expansion. The engine **appends** its template to the user source and validates the whole module with naga before any GPU call, applying the sandbox rules to the items that lie in the user's byte range. | `Text` is shared with `.ui` and `.txt`, which is exactly the case `take_loaded_guid` exists for. The rules stop an author shader from looping forever or reading a buffer or texture. They **bound** compile cost but cannot make a hostile shader free: a slow driver compile is possible and is capped at one per frame (see "Materials"). |
 | D11 | Palettes are **`.palette` text assets** (kind `Text`, the text format of `exitium_serial`), or the embedded palette of an indexed image. | An agent can write and diff a palette. Embedded palettes make indexed art render correctly with no setup. |
 | D12 | No new crate edge, no new crates.io crate except `aseprite-loader` (assets) and a direct `naga` entry (render), and **no new command registered by render or assets**. Everything reachable by an agent is a reflected component or resource, a plain service, or an asset tool. | CLAUDE.md rules 1 and 2. The generic ECS tools already cover every field. |
-| D13 | Reference GPU: **an integrated Intel UHD 630 class GPU at 1920 x 1080, DX12**, with budgets stated as *added* GPU time against the same scene unlit. | Min-spec is "integrated GPU" (render-v1.md). It settles roadmap open question 2. Added time is portable between machines far better than frames per second. |
+| D13 | Reference GPU: **an integrated Intel UHD 630 class GPU at 1920 x 1080, DX12**, with budgets stated as *added* GPU time against the same scene unlit. | Min-spec is "integrated GPU" (render-v1.md). It **proposes** an answer to roadmap open question 2, which the owner confirms (open question 1 here). Added time is portable between machines far better than frames per second. |
 
 ### Module layout
 
@@ -66,24 +66,29 @@ crates/exitium_render/src/
                  sort_offset, parallax; BatchKey gains normal, material, lit
   present.rs     FullscreenPass, PresentPlacement, present_transform (pure), present.wgsl (the blit)
   light.rs       LightDraw, LightKind, LightPlan (pure: cull, rank, tile bin), LightGpu, the Rust mirror of the shader's math
-  material.rs    Material, MaterialDesc, the template, naga validation and the sandbox rules, the pipeline cache,
-                 the built-in palette material; material.wgsl is the engine template
-  sprite.wgsl    the lit path and the palette path are compiled variants (constants prefixed to the source)
-  plugin/        passes.rs (modes, virtual target pairs), follow.rs (CameraFollow, Parallax), lights.rs (LightingPlugin),
+  material.rs    Material, MaterialDesc, naga validation and the sandbox rules (sandbox.rs inside it as a
+                 submodule file), the pipeline cache, the built-in (trusted) palette material; material.wgsl is
+                 the engine template, appended after the user source
+  sprite.wgsl    the lit path and the palette path are selected by pipeline-overridable `override` constants
+  plugin/        passes.rs (modes, virtual target pairs), follow.rs (CameraFollow), lights.rs (LightingPlugin),
                  sheets.rs (SheetStore, SpriteAnimator), palettes.rs (PaletteStore), materials.rs (MaterialStore);
                  the stores' `flush` stays in stores.rs (attachments)
   examples/render_2d_budget.rs   the GPU budget and golden-regeneration example (no ECS)
   benches/       depth.rs, light.rs, pixel.rs (each with its [[bench]] entry, added by the issue that fills it)
 
 crates/exitium_assets/src/
-  aseprite.rs    decode_aseprite, DecodedAseprite, the grid packer, tags, slices
+  aseprite.rs    decode_aseprite, DecodedAseprite, the pre-scan, the compositor, the grid packer, tags, slices
   palette.rs     PaletteFile (reflected, feature `manifest`), DecodedPalette, parse and write of `.palette`
   image.rs       indexed PNG decode (ImageRole::Indexed)
   path.rs        AssetKind::Aseprite and the extension rows (aseprite, ase, palette, wgsl)
+  registry.rs    ImageSettings gains `role` (defaults for the Aseprite kind)
+  manifest.rs    the manifest text of `ImageSettings.role` (an absent field reads as `Color`)
+  server.rs      Payload::Aseprite, the kind dispatch to the decoder on native
+  web.rs         the same dispatch on the web (budgeted main-thread decode)
   edit.rs        create_palette (feature `manifest`)
 ```
 
-The assets crate's issues declare `aseprite` and `palette` in `lib.rs` themselves (inside their footprint); intake 3 only adds the dependency line.
+The assets crate's issues declare `aseprite` and `palette` in `lib.rs` themselves (inside their footprint); intake 3 only adds the dependency line. `Payload` and `ImageSettings` must be `#[non_exhaustive]` before the issues that add to them (see "Recorded for other specs").
 
 ### How SP12 uses the five hooks
 
@@ -102,40 +107,56 @@ The assets crate's issues declare `aseprite` and `palette` in `lib.rs` themselve
 #[non_exhaustive]
 pub enum CameraMode {
     Sidescroller,                                      // default. v1 behaviour: DepthMode::Z, no projection
-    TopDown { level_height: f32 },                     // default 16.0 world units on screen per height level
-    Isometric { tile: Vec2, level_height: f32 },       // default tile (64.0, 32.0), level_height 16.0
+    TopDown { level_height: f32 },                     // default 16.0 screen units up per height level
+    Isometric { cell: Vec2, tile: Vec2, level_height: f32 },
+    // cell:  ground units per logical cell, default (16.0, 16.0)
+    // tile:  screen units of one cell's diamond (width, height), default (32.0, 16.0)
+    // level_height: screen units up per height level, default 16.0
 }
 ```
 
-Game logic keeps **ground-plane coordinates** (x, y). An item has a ground point `g = translation + sort_offset` and a `height` in levels. Rendering never reads a z from `GlobalTransform2d` (v1 rule); height is `Sprite.height`.
+Those three numbers are the **only** place an isometric project stores them. A tilemap's `iso_size`, `cell_size` and `level_height` defaults equal these, and "Recorded for other specs" says how the tilemap glue relates the two.
+
+Game logic keeps **ground-plane coordinates** (x, y, y up). An item has a ground point `g = translation + sort_offset` and a `height` in levels. Rendering never reads a z from `GlobalTransform2d` (v1 rule); height is `SpriteDraw.height`, written from `Sprite.height` (or a tile's level by the tilemap glue).
+
+**Parallax, defined once.** `SpriteDraw.parallax: Vec2` is the factor `f` (default `(1, 1)`: the item moves with the world; `(0, 0)`: fixed on screen; between: a slower plane). It is a field of `Sprite` and of tilemap layers, and the glue copies it to `SpriteDraw`. There is no separate `Parallax` component. It applies in ground space, before the projection, as below.
+
+**The exact projection.** With `u = g / cell` (componentwise, the position in cell units; for `TopDown` and `Sidescroller` there is no `cell`), the isometric screen position in screen units (y up, the same units as an unprojected world position) is:
+
+```
+S(g)     = ( (u.x - u.y) * tile.x / 2 ,  -(u.x + u.y) * tile.y / 2 )          u = g / cell
+S^-1(P)  = cell * ( P.x / tile.x - P.y / tile.y ,  -P.y / tile.y - P.x / tile.x )
+```
+
+So `+x` runs right and down, `+y` runs left and down, a larger `x + y` is **lower on screen and nearer the viewer**, and the diamond of cell `(0, 0)` is centred on `S((0.5, 0.5) * cell)`. `S` is linear (no translation), which the camera uses below. `Z` ordering of equal `u.x + u.y` is broken by the item's own depth `d`.
 
 **Step 1 of `BatchPlan::build`** (where the camera is composed with the item, v1) becomes, for an item with linear part `L`, translation `t`, height `h` and parallax factor `f`:
 
 ```
-t1 = t + (1 - f) * camera.center              // skipped when f == (1, 1); this is the sidescroller's parallax
-p  = project(t1, h)                           // Sidescroller: t1
-                                              // TopDown:      t1 + (0, h * level_height)
-                                              // Isometric:    S(t1) + (0, h * level_height)
+t1 = t + (1 - f) * camera.center              // ground space; skipped when f == (1, 1)
+P0(g) = g       for Sidescroller and TopDown (y up: a larger y is farther)
+P0(g) = S(g)    for Isometric
+p  = P0(t1) + (0, h * level_height)           // the offset is dropped for Sidescroller
 instance affine = view_from_world * (L, p)    // L is never touched by the projection
-S(g) = ((g.x - g.y) * tile.x / 2, -(g.x + g.y) * tile.y / 2)     // +x goes right and down, +y goes left and down
-S^-1(X, Y) = (X / tile.x - Y / tile.y, -Y / tile.y - X / tile.x)
 ```
 
-`CameraView::screen_to_world` returns the ground point at height 0 (`S^-1` through `screen_from_target` and the view); `world_to_screen` goes the other way at height 0, and `world_to_screen_at(p, height)` adds the offset. `visible_rect()` is the axis-aligned bound of the four screen corners mapped through `S^-1` (for `Isometric`) or the v1 rectangle. The cull box of v1's step 1 is taken **after** the projection, in physical pixels, so culling needs no change.
+**The camera builds its view from the projected centre.** `Camera::center` is a **ground point**. `resolve` computes `c = P0(center)` and builds `view_from_world` as the v1 view (scale by `ppu`, rotation, target centring, pixel snap) with the translation taken from `c`, not from `center`. Because `S` is linear, `P0(t1) - c = P0(t - f * center)`, so an item with `f = (1, 1)` sits at `P0(t - center)` from the view centre and an item with `f = (0, 0)` sits at `P0(t)` (fixed on screen). The camera's own rotation (`Transform2d` rotation) and zoom act **after** the projection, on the projected image, so an iso game's view can be rotated or zoomed without changing the cell grid. The pixel-perfect and sub-pixel snaps ("Pixel-art pipeline") are applied to `c` in target pixels.
 
-**Depth (step 2).** `DepthMode` is derived from the mode and applied to the item's ground point, using `g1 = t1 + sort_offset`:
+`CameraView::screen_to_world` returns the **ground point at height 0**: it undoes `screen_from_target`, the view and then `P0^-1` (so `S^-1` for `Isometric`), and adds nothing for `center`'s projection because the view already holds `c`. `world_to_screen(g)` goes the other way at height 0, and `world_to_screen_at(g, height)` adds `(0, height * level_height)`. `visible_rect()` is the axis-aligned **ground-plane** bound of the four screen corners mapped through `screen_to_world` (for `Isometric` an enlarged rectangle; it is a bound, not the exact diamond), or the v1 rectangle. The cull box of v1's step 1 is taken **after** the projection, in physical pixels, so culling needs no change.
+
+**Depth (step 2).** `DepthMode` is derived from the mode and applied to the item's ground point, using `g1 = t1 + sort_offset` and `u1 = g1 / cell`:
 
 | DepthMode | Depth (`d` is the item's own `depth`) | Why |
 |---|---|---|
 | `Z` | `d` | v1. Sidescroller. |
 | `YSort { level_depth }` | `-g1.y + h * level_depth + d`, `level_depth = level_height` | A lower ground y is nearer the viewer and draws later. A raised object wins ties and near ties. |
-| `Iso { level_depth }` | `(g1.x + g1.y) + min(h, 63) * (1 / 64) + d` | Nearer cells have a larger `x + y`. The height term is below one cell step for up to 63 levels, so a high block never jumps in front of the next cell. |
+| `Iso { level_depth }` | `(u1.x + u1.y) + min(h, 63) * (1 / 64) + d` | Nearer cells have a larger `x + y` (lower on screen). The height term is below one cell step for up to 63 levels, so a high block never jumps in front of the next cell. |
 
-`sort_offset` (default zero) moves the sort point for objects wider than a cell, for example a wall spanning two cells sorts by its front corner. `layer` still wins over depth, so ground tiles on layer 0 and props on layer 1 never trade places. The final `d` is added so an author's `z` is still a bias. Text sorts by its own `depth` and ignores the mode. Depth stays an `f32` image, exact to below a texel over a 100,000-unit world (H1).
+`sort_offset` (default zero, ground units) moves the sort point for objects wider than a cell, for example a wall spanning two cells sorts by its front corner. `layer` still wins over depth, so ground tiles on layer 0 and props on layer 1 never trade places. The final `d` is added so an author's `z` is still a bias. Text sorts by its own `depth` and ignores the mode. Depth stays an `f32` image, exact to below a texel over a 100,000-unit world (H1). A tilemap's "farness" is **not** read by render: it is the same quantity as `-(u1.x + u1.y)`, and the glue gives a tile its cell-centre ground pivot, its level as `height` and its `sort_offset`, so a tile and a sprite share this one rule.
 
-**Sidescroller helpers.** `CameraFollow` and `Parallax` (below, "Stage 2: the plugin additions") complete the mode. The renderer needs `SpriteDraw.parallax` only.
+**Sidescroller helper.** `CameraFollow` (below, "Stage 2: the plugin additions") completes the mode. The renderer needs `SpriteDraw.parallax` only.
 
-**Height levels.** `Sprite.height` is in levels (fractional allowed, default 0). It offsets the sprite on screen by `height * level_height` in the `TopDown` and `Isometric` modes and feeds the depth formulas above. In `Sidescroller` it is ignored.
+**Height levels.** `SpriteDraw.height` is in levels (fractional allowed, default 0). It offsets the item on screen by `height * level_height` in the `TopDown` and `Isometric` modes and feeds the depth formulas above. In `Sidescroller` it is ignored.
 
 ### Pixel-art pipeline
 
@@ -207,9 +228,9 @@ The blit shader (`present.wgsl`, one fullscreen triangle, group 1 = the source's
 **Indexed sources.** `ImageSettings` (assets) gains `role: ImageRole { Color, Normal, Indexed }` (default `Color`, an additive manifest field):
 
 - `Color`: today's behaviour (sRGB, expanded to RGBA8).
-- `Normal`: a normal map. The glue creates the texture with `ColorSpace::Linear` and `edge_bleed` is ignored.
+- `Normal`: a normal map. The glue creates the texture with `ColorSpace::Linear` and `edge_bleed` is ignored. **It applies to an Aseprite file too** (below): a character's normal map is a second `.aseprite` file, drawn on the same canvas with the same frames, imported with `role = Normal`.
 - `Indexed`: valid only for an indexed PNG (colour type 3, bit depth 1, 2, 4 or 8). The decoder keeps the indices: RGBA8 with `R = index`, `G = B = 0`, `A = 0` where the index has a `tRNS` alpha of 0 and `A = 255` elsewhere; 1, 2 and 4 bit samples are unpacked by the decoder itself. It also returns the file's `PLTE` and `tRNS` as a `DecodedPalette` (one row, colours as sRGB bytes). The glue forces `Nearest`, no mips, `ColorSpace::Linear`. A non-indexed PNG with `Indexed` is `AssetError::Decode` with the hint "this PNG is not indexed; use role Color".
-- **Aseprite files choose by themselves.** An Aseprite file in indexed colour mode yields indices and its palette; an RGB or greyscale file yields a colour atlas. `ImageSettings.role` is ignored for the `Aseprite` kind, whose `image` settings default to `Nearest`, no mips, no bleed.
+- **Aseprite files and `role`.** `Color` (the default) lets the file decide: an indexed-mode file yields indices and its palette, an RGB or greyscale file yields a colour atlas (`Rgba8UnormSrgb`). `Normal` requires an RGB or greyscale file and creates the atlas `Linear`; a normal role on an indexed-mode file is `AssetError::Decode` with the hint "a normal map must be an RGB file". `Indexed` requires an indexed-mode file (any other mode is a decode error with the same style of hint). The `image` settings of the kind default to `Nearest`, no mips, no bleed.
 
 **The palette asset.** A `.palette` file is text (kind `Text`, parsed by `exitium_assets::palette::parse_palette`):
 
@@ -225,7 +246,7 @@ The blit shader (`present.wgsl`, one fullscreen triangle, group 1 = the source's
 
 A row has at most 256 colours (`#rrggbb` or `#rrggbbaa`, sRGB), a file at most 256 rows and at least one. Shorter rows pad with transparent black. A bad colour or limit is `AssetError::Decode` that names the row and index. `PaletteFile` is reflected (design rule 2), so the text, the schema and the MCP view come from reflection. `edit::create_palette(root, path, &PaletteFile)` writes it atomically and registers it (the function behind the tool `asset_create_palette`, "MCP / editor surface").
 
-**Render side.** `PaletteData { rows: Vec<Vec<[u8; 4]>> }` becomes a **256 x rows `Rgba8UnormSrgb` `Nearest` texture** (the palette texture), so a palette colour is decoded to linear exactly like any sprite colour. `Renderer::palette_material(lookup: Handle<Texture>) -> Result<Handle<Material>, RenderError>` builds the built-in palette material from it. Its shader (a compiled variant of the template, constants prefixed to the source) does:
+**Render side.** `PaletteData { rows: Vec<Vec<[u8; 4]>> }` becomes a **256 x rows `Rgba8UnormSrgb` `Nearest` texture** (the palette texture), so a palette colour is decoded to linear exactly like any sprite colour. `Renderer::palette_material(lookup: Handle<Texture>) -> Result<Handle<Material>, RenderError>` builds the built-in palette material from it. Its `material_color` is **engine source**, compiled through the same path as a user material but marked trusted (the sandbox rules skip it, because it must read the palette texture bound at group 3). It does:
 
 ```
 idx   = u32(round(texel.r * 255.0))           // texel: the raw sample of the index texture (Linear, Nearest)
@@ -237,6 +258,7 @@ A sprite shows an indexed image through its palette like this:
 
 - `Sprite.palette: Option<Guid>` names a `.palette` asset; `Sprite.palette_row: u8` picks the row (clamped to the last row and counted in `RenderStats::bad_palette_rows`).
 - With `palette: None` on an indexed image, the sprite uses the image's **embedded palette**, row 0 (`palette_row` still applies). So indexed art always renders correctly with no setup.
+- **Precedence with `Sprite.material` and `Sprite.user`.** The palette path and a user material share one material slot and one `user` word, so they cannot both apply. An explicit `Sprite.material` **wins**: the sprite draws with it and its `user` word is `Sprite.user`; `palette` and `palette_row` are then ignored and the sprite counts `RenderStats::palette_ignored`. Without a `material`, a palette (or an embedded palette) selects the built-in palette material and the `user` word is the row, and `Sprite.user` is ignored (documented in the field's tooltip).
 - The palette swap is therefore a `material` plus a `user` word per instance: one batch key per palette, one `Handle<Material>` per palette texture (created lazily by the plugin), and a **hot-reloaded palette keeps its handles**: `replace_texture` bumps the texture revision, and the group-3 bind group is rebuilt by the revision rule of render-v1.md "Bind groups".
 - Palette cycling (animating `palette_row` or rewriting colours each frame) is a game's own system; the data path supports it (open question 11).
 
@@ -261,26 +283,29 @@ impl Renderer {
 }
 ```
 
-**The user contract.** A user module defines one function. The engine template (`material.wgsl`, appended after the user source so user line numbers are unchanged in error messages) defines `MaterialIn`, the pass uniform and the entry points:
+**The user contract.** A user module defines one function. The engine template (`material.wgsl`) is **appended after the user source with a separating newline**, so user line numbers are unchanged in every error message. WGSL module-scope declarations may be used before they are declared, so the user's `material_color` can name `MaterialIn`, which only the template declares. The template defines `MaterialIn`, the pass uniform, the group 3 bindings and the entry points (`engine_vs`, `engine_fs`), and the lit light loop in a template function `engine_lights`:
 
 ```wgsl
-// engine template (visible to the user module, declared by the engine):
+// engine template (appended; the user module can name its types, nothing else):
 struct MaterialIn { texel: vec4<f32>, tint: vec4<f32>, uv: vec2<f32>, user: u32, frag_px: vec2<f32>, time: f32 }
+override LIT: bool = false;                         // set per pipeline through `constants`, never by text
 // the user module must define:
 fn material_color(m: MaterialIn) -> vec4<f32>      // final straight-alpha linear colour, including the tint
 // the default material is `return m.texel * m.tint;`
 ```
 
-**Sandbox rules** (checked on the parsed naga module of the user source alone, before the template is appended, and the whole module is validated again with `Capabilities::empty()` so it uses only what WebGPU's core allows):
+**Sandbox rules.** The checks run on the **assembled module** (user source, then template) after naga parses it, and are applied only to items whose **byte span lies inside the user source**. An item whose span crosses the boundary (an unbalanced brace that swallows the template) is a violation, as is any template item missing afterwards. Naga then validates the whole module with `Capabilities::empty()`, so it uses only what WebGPU's core allows.
 
-1. Only `fn`, `struct`, `const` and `alias` at module scope. No `var`, no `@group` or `@binding`, no `override`, no entry point (`@vertex`, `@fragment`, `@compute`). The shader has no way to read a buffer or a texture.
-2. No loop statement of any kind (`loop`, `for`, `while` all lower to naga `Statement::Loop`). A user shader cannot fail to terminate.
-3. `material_color` exists with exactly the signature above. Names starting with `engine_` and the names of the template are reserved.
-4. The source is at most 64 KiB.
+1. In the user range: only `fn`, `struct`, `const` and `alias`. No `var`, no `@group` or `@binding`, no `override`, no entry point (`@vertex`, `@fragment`, `@compute`).
+2. **No access to engine state.** No expression in a user function refers to a global variable or an `override` (naga `Expression::GlobalVariable` and `Expression::Override`), so the shader cannot read a buffer or a texture, though the template declares them in the same module. A user function may not call a template function either (the call must target a function whose span is in the user range). The built-in palette material is trusted and skips this rule.
+3. No loop statement of any kind (`loop`, `for`, `while` all lower to naga `Statement::Loop`). A user shader cannot fail to terminate.
+4. `material_color` exists with exactly the signature above. Names starting with `engine_` and the names of the template are reserved.
+5. **Bounded call expansion.** WGSL forbids recursion, but a chain of functions that each call the previous one twice expands to 2^n calls when a driver inlines it. The check computes, over the user call graph, the call depth and the expanded call count of `material_color` (the sum over callees, saturating): at most **8 levels and 256 expanded calls**.
+6. The source is at most 64 KiB.
 
-A violation is `RenderError::Shader(String)` with the line, column and a one-sentence fix. The check lives in `material.rs` and is the only gate: an asset reaches the GPU only after it passes. The messages come from naga's own diagnostics, which an agent can act on.
+A violation is `RenderError::Shader(String)` with the line, column and a one-sentence fix. The check lives in `material.rs` (the sandbox in its own file) and is the only gate: an asset reaches the GPU only after it passes. The messages come from naga's own diagnostics, which an agent can act on. **What this does and does not promise.** Rules 1 to 3 mean a shader cannot loop forever or read engine memory. Rule 5 and rule 6 bound the size of what a driver must compile, but a pathological shader inside those limits can still make one compile slow; this is why compiles are capped at one per frame on the main thread (below) and why an agent-authored shader is validated before it reaches the GPU. It is not a promise that no shader can stall a driver.
 
-**Pipelines.** The cache key is `(shader hash, lit, target format)`; materials with the same source share one pipeline and each owns only its bind group 3. A pipeline is created when the first run needs it. Compilation can cost tens of milliseconds on some drivers, so `MaterialStore` compiles **at most `RenderSettings.max_material_compiles_per_frame` (default 1) per frame**; until a new material is compiled its sprites draw with the default material and `RenderStats::materials_pending` counts them, and a **replaced** material keeps drawing with its old pipeline until the new one is ready.
+**Pipelines.** The cache key is `(shader hash, lit, target format)`, and `lit` is supplied as the `LIT` override constant of the pipeline (`constants` in the pipeline compilation options, part of WebGPU's core). The source text is never rewritten per variant. Materials with the same source share one pipeline and each owns only its bind group 3. A pipeline is created when the first run needs it. Compilation can cost tens of milliseconds on some drivers, so `MaterialStore` compiles **at most `RenderSettings.max_material_compiles_per_frame` (default 1) per frame**; until a new material is compiled its sprites draw with the default material and `RenderStats::materials_pending` counts them, and a **replaced** material keeps drawing with its old pipeline until the new one is ready.
 
 ### Normal-mapped lighting
 
@@ -302,7 +327,7 @@ pub struct LightDraw {
 impl DrawList { pub fn light(&mut self, l: LightDraw); }          // `DrawList` gains `lights: Vec<LightDraw>`; `clear` keeps capacity
 ```
 
-A camera is **lit** when `Camera::ambient` is `Some(color)` (and `RenderSettings.lighting` is true). `SpriteDraw.lit` (default true) lets one sprite opt out (an emissive sprite, a light halo). `SpriteDraw.normal` is an optional normal map of the **same size and `rect`** as the colour texture. A lit sprite without a normal map is lit as a flat surface facing the viewer, `N = (0, 0, 1)`.
+A camera is **lit** when `Camera::ambient` is `Some(color)` (and `RenderSettings.lighting` is true). `SpriteDraw.lit` (default true) lets one sprite opt out (an emissive sprite, a light halo). `SpriteDraw.normal` is an optional normal map that **must have the same pixel size as the colour texture** and is sampled with the sprite's `rect` (so the two share one layout; an animated sprite's normal map is a second sheet with the same grid). A lit sprite without a normal map is lit as a flat surface facing the viewer, `N = (0, 0, 1)`. **Mismatch rule:** when the normal map's size differs from the colour texture's, the sprite is drawn with the flat normal and counted in `RenderStats::normal_size_mismatch` (like `bad_normal_maps` for a wrong colour space, never a wrong read). The check is two integer compares in the batch step.
 
 **The CPU plan** (`light.rs`, pure, no wgpu, `LightPlan::build(&[LightDraw], &CameraView, &mut LightPlan)` into reused buffers):
 
@@ -314,7 +339,7 @@ A camera is **lit** when `Camera::ambient` is `Some(color)` (and `RenderSettings
 
 The output is `Vec<LightGpu>` (64 bytes each: position, direction, colour times intensity, `radius_px`, `falloff`, `height_px`, the kind, the cosines of the cone angles) and a `Vec<u32>` tile table of `1 + 16` words per tile (a count, then indices). At 1080p that is 30 x 17 tiles, 34 KB.
 
-**The GPU side.** Both go into one per-frame buffer pair with a contiguous, 256-byte-aligned range per pass **keyed by `slot`** (H3), bound at group 0 binding 1 (lights) and 2 (tiles) as read-only storage with a dynamic offset; an unlit pass binds a 16-byte dummy. The pass uniform (the 256-byte slot of v1) gains `ambient`, `light_count`, `tiles_x`, the index of the directional light and `time`. Read-only storage in the fragment stage is part of WebGPU's core. The **lit variant** of `sprite.wgsl` (constants prefixed to the source) does, per fragment:
+**The GPU side.** Both go into one per-frame buffer pair with a contiguous, 256-byte-aligned range per pass **keyed by `slot`** (H3), bound at group 0 binding 1 (lights) and 2 (tiles) as read-only storage with a dynamic offset. **An unlit pass binds a 256-byte zeroed dummy** to both bindings: the shader's runtime-array element types are `LightGpu` (64 bytes) and a tile record (`1 + 16` words, 68 bytes), and wgpu validates that a bound range holds at least one element, so a dummy smaller than that fails. The dummy's `light_count` is zero, so no loop runs. The pass uniform (the 256-byte slot of v1) gains `ambient`, `light_count`, `tiles_x`, the index of the directional light and `time`. Read-only storage in the fragment stage is part of WebGPU's core. The **lit variant** of `sprite.wgsl` is selected by the `LIT` override constant of the pipeline (no source rewriting) and does, per fragment:
 
 ```
 albedo = sample(color) * tint                                 // palette or material result when the run has one
@@ -335,14 +360,20 @@ A `Directional` light has no `d`: `L = normalize(vec3(-dir, 1))` (a fixed 45 deg
 
 ### Aseprite import and the asset pipeline
 
-**Parser (D8).** `aseprite-loader` 0.4.2 (`AsepriteFile::load(&[u8])`, `render_frame` with `LayerSelection::Visible`, `tags()`, `frames()`, `slices()`, and the public `file.palette`, `file.header` and `images` for indexed cels). `asefile` is rejected because its last release is March 2024, it takes `image` 0.24 as a normal dependency (a second image stack next to `png`, which assets chose on purpose) and its API hands out `image::RgbaImage`. Both parsers are pure Rust.
+**Parser choice (D8), and why not the whole crate.** Three options were weighed: (a) validate the file ourselves and use only the crate's parse API, (b) a different crate, (c) an in-house parser of the subset. `asefile` (b) is rejected because its last release is March 2024, it takes `image` 0.24 as a normal dependency (a second image stack next to `png`, which assets chose on purpose) and its API hands out `image::RgbaImage`; it also decodes cels with its own allocation from declared sizes. An in-house parser (c) would be about 700 lines of chunk, zlib and palette code for no gain over a parser that is already tested. **The choice is (a):** `aseprite-loader`'s low-level `binary::file::parse_file` (it returns `Result`, it is `pub`, and it borrows cel bytes from the input without copying) and `loader::decompress` (it returns `Result` and writes into a caller-sized slice). We do **not** call `AsepriteFile::load`, `render_frame` or `load_image`, because in 0.4.2:
+
+- `render_frame` calls `load_image(..).unwrap()`, and `load_image` runs `copy_from_slice` on an uncompressed cel, so a truncated zlib stream or a cel whose byte length does not equal `w * h * 4` panics (`panic = abort` on the web kills the page; on native it kills an asset worker instead of giving `AssetError::Decode`).
+- `render_frame` allocates `vec![0; cel.w * cel.h * 4]` from the file-declared cel size, up to about 16 GiB, before any limit can run.
+- `AsepriteFile::load` drops tilemap layers from `layers` but keeps each cel's original `layer_index`, so a file with a tilemap layer misattributes visibility, opacity and blend mode to every later layer; it also indexes a map and a palette (`palette.colors[index]`) without a bounds check.
+
+**Guarantee.** `decode_aseprite` never panics, never allocates from a declared size before checking it, and every failure is `AssetError::Decode` or `AssetError::TooLarge` (the server then keeps `Ready`, rule 2 below). `catch_unwind` is not used (it does not exist on `panic = abort` wasm). The mechanism is a validation pass of ours before any decoding, then a compositor of ours. The pre-scan reads the 128-byte header and walks the frame and chunk headers by length only (no parsing of payloads): magic numbers; the declared file size equals the buffer length; the frame count equals the header's; every frame and chunk length is at least its header size and fits inside the remaining bytes; the canvas is at most 2048 x 2048 and `frames * canvas_w * canvas_h` is at most the 2048 x 2048 atlas texel count (`AssetError::TooLarge` otherwise); the colour depth is 8, 16 or 32 bits. Then `parse_file` runs on the validated bytes. After it, the decoder checks every cel before it decodes it: `w * h` is at most the pixel limit of `AssetLimits`, an uncompressed cel's length is exactly `w * h * bytes_per_pixel`, a compressed cel decompresses into a buffer of exactly that size (a short or long stream is an error), a linked cel names an earlier frame that holds a cel on the same layer, a layer index is in the raw `file.layers` list, an indexed pixel is below the palette length, and the total decompressed cel bytes of the file are at most 128 MiB (a zip-bomb bound). **A tilemap layer (or a tilemap cel) is rejected** with `AssetError::Decode` and the hint "tilemap layers are not supported; flatten or remove the layer" (open question 6); the layer list is read from the raw `file.layers`, so indices are never shifted.
 
 **The pipeline, end to end:**
 
 1. **Import.** `asset_import` of a `.aseprite` or `.ase` file registers an `AssetKind::Aseprite` asset (by extension, `#[non_exhaustive]`), with `ImageSettings { Nearest, no mips, no bleed, role Color }` stored in the manifest.
-2. **Decode** (a worker thread on native; the budgeted main-thread decode on the web). `decode_aseprite(bytes, &AssetLimits) -> Result<DecodedAseprite, AssetError>` is a pure function: parse, render every frame with the file's visible layers, and pack a **grid atlas** (`cols = ceil(sqrt(n))`, one cell per frame of the canvas size, row-major, no gutter). The atlas is at most 2048 x 2048; a file over it is `AssetError::TooLarge` with the hint "split the animation into several files or shrink the canvas".
+2. **Decode** (a worker thread on native; the budgeted main-thread decode on the web). `decode_aseprite(bytes, &AssetLimits) -> Result<DecodedAseprite, AssetError>` is a pure function: pre-scan, parse, composite every frame with the file's visible layers (a layer is visible only if it and every parent group are; the group nesting comes from the raw layers' `child_level`), and pack a **grid atlas** (`cols = ceil(sqrt(n))`, one cell per frame of the canvas size, row-major, no gutter). The atlas is at most 2048 x 2048; a file over it is `AssetError::TooLarge` with the hint "split the animation into several files or shrink the canvas".
 3. **Deliver.** `Payload::Aseprite(Box<DecodedAseprite>)`, a `Loaded` item like any other (`generation 1` first, `>= 2` a reload).
-4. **Glue** (facade, `First`, after `ASSETS`): takes the payload with `take_loaded_guid` ("Reload rules"), converts it to render's plain types and calls `TextureStore::insert_with(guid, atlas, desc, attachment)`. The **atlas texture is keyed by the Aseprite asset's own `Guid`**, so `Sprite.image = Some(sheet_guid)` is how a sprite names its sheet.
+4. **Glue** (facade, `First`, after `ASSETS`): takes the payload with `take_loaded_guid` ("Reload rules"), converts it to render's plain types and calls `TextureStore::insert_with(guid, atlas, desc, attachment)`, with `ColorSpace::Linear` when the settings' `role` is `Normal` or the atlas holds indices, and sRGB otherwise. The **atlas texture is keyed by the Aseprite asset's own `Guid`**, so `Sprite.image = Some(sheet_guid)` is how a sprite names its sheet.
 5. **Use.** `SpriteAnimator` ("Sprite animation") picks a frame; extraction turns it into `rect`, `size` and `anchor`.
 
 ```rust
@@ -357,7 +388,9 @@ pub struct DecodedAseprite {
 }
 ```
 
-**Indexed files.** `render_frame` converts indices to RGBA, which would lose them, so an indexed file takes a second path: for each frame, the visible layers' cels are composited **in index space** (the cel with the higher layer wins where its index is not the header's `transparent_index`; blend modes and opacity do not apply to indexed sprites in Aseprite either), reading raw cels from `AsepriteFile::images` through the public `decompress`. The output texel is `R = index`, `A = 255` (or `0` for the transparent index), and `palette` is the file's palette as one row. A tilemap layer or a linked cel is skipped with a warning counted in `AssetStats`.
+**Compositing (ours).** For an RGB or greyscale file, each visible cel is converted to RGBA8 (greyscale `v, a` becomes `v, v, v, a`) and blended onto the frame in layer order with the **Normal** blend and the product of the layer opacity and the cel opacity (straight alpha, the formula Aseprite uses). A layer with another blend mode is drawn as Normal and counted in `AssetStats.aseprite_blend_fallbacks` (open question 6 lists the modes as additive work).
+
+**Indexed files.** An indexed file must keep its indices, so the visible layers' cels are composited **in index space** (the cel with the higher layer wins where its index is not the header's `transparent_index`; blend modes and opacity do not apply to indexed sprites in Aseprite either), from the cel bytes `parse_file` borrows and `decompress` fills. The output texel is `R = index`, `A = 255` (or `0` for the transparent index), and `palette` is the file's palette as one row.
 
 **Reload.** An edit saved from Aseprite goes through the same path (D13 of the assets spec): the server re-reads, the glue calls `insert_with` with the same `Guid`. The next section's rules say what happens on a bad file.
 
@@ -387,11 +420,11 @@ pub struct AnimationFinished { pub entity: Entity, pub tag: String }      // an 
 
 **Components and resources** (the full list is in "Reflected surface"). Every new field has a default (`#[reflect(default)]`), so an old scene or settings file loads unchanged.
 
-- `Sprite` gains `normal: Option<Guid>`, `lit: bool` (true), `palette: Option<Guid>`, `palette_row: u8`, `material: Option<Guid>`, `user: u32`, `height: f32`, `sort_offset: Vec2`, `parallax: Vec2` (`ONE`). `extract_draws` resolves each `Guid` through the stores and maps them one-to-one to the `SpriteDraw` fields; a name the stores do not know draws as if unset and counts `missing_textures`, `missing_palettes` or `missing_materials`.
+- `Sprite` gains `normal: Option<Guid>`, `lit: bool` (true), `palette: Option<Guid>`, `palette_row: u8`, `material: Option<Guid>`, `user: u32`, `height: f32`, `sort_offset: Vec2`, `parallax: Vec2` (`ONE`; the one definition of parallax, "Camera modes and depth sorting"). Palette and material precedence is in "Indexed colour and palette swap". `extract_draws` resolves each `Guid` through the stores and maps them one-to-one to the `SpriteDraw` fields; a name the stores do not know draws as if unset and counts `missing_textures`, `missing_palettes` or `missing_materials`.
 - `Camera2d` gains `mode: CameraMode`, `pixel: Option<PixelArt>`, `ambient: Option<Color>`. `SceneView` gains `mode: CameraMode` and `lit: bool` (default true: the scene view takes the main camera's ambient, and none when there is no camera), but never `pixel`: a human edits at any zoom, not at the game's virtual resolution.
-- `Light2d` (below), `CameraFollow`, `Parallax`, `SpriteAnimator`, `AnimationState`.
+- `Light2d` (below), `CameraFollow`, `SpriteAnimator`, `AnimationState`.
 - `RenderSettings` gains `lighting: bool` (default true) and `max_material_compiles_per_frame: u32` (default 1).
-- `RenderStats` gains the counters named in this spec (`lights_submitted`, `lights_drawn`, `lights_dropped`, `light_tile_overflow`, `bad_normal_maps`, `bad_palette_rows`, `missing_palettes`, `missing_materials`, `missing_sheets`, `materials_pending`, `fullscreen_passes`), per-frame counters by the lifetime rule of render-v1.md. `palette_count`, `sheet_count` and `material_count` are gauges. Compile and decode failures count in the existing cumulative `errors`.
+- `RenderStats` gains the counters named in this spec (`lights_submitted`, `lights_drawn`, `lights_dropped`, `light_tile_overflow`, `bad_normal_maps`, `normal_size_mismatch`, `bad_palette_rows`, `palette_ignored`, `missing_palettes`, `missing_materials`, `missing_sheets`, `materials_pending`, `fullscreen_passes`), per-frame counters by the lifetime rule of render-v1.md. `palette_count`, `sheet_count` and `material_count` are gauges. Compile and decode failures count in the existing cumulative `errors`.
 
 ```rust
 #[derive(Component, Reflect, Clone)]
@@ -414,8 +447,6 @@ pub struct CameraFollow {
     pub damping: f32,             // seconds to close 63% of the gap, 0 = snap
     pub bounds: Option<Rect>,     // the visible rectangle stays inside it when it fits, centred when it does not
 }
-#[derive(Component, Reflect, Clone)]
-pub struct Parallax { pub factor: Vec2 }     // (1, 1) moves with the world, (0, 0) is fixed on screen; written to SpriteDraw.parallax
 ```
 
 **Systems and where they run** (authoring-time systems stay out of `Update`, as SP3 and the assets spec require):
@@ -454,7 +485,7 @@ Everything below derives `Reflect`, so the inspector, the text format, Luau and 
 
 | Crate | Kind | Items |
 |---|---|---|
-| `exitium_render` | components | `Sprite` (new fields), `Camera2d` (new fields), `Light2d`, `SpriteAnimator`, `AnimationState` (`derived`), `CameraFollow`, `Parallax` |
+| `exitium_render` | components | `Sprite` (new fields), `Camera2d` (new fields), `Light2d`, `SpriteAnimator`, `AnimationState` (`derived`), `CameraFollow` |
 | `exitium_render` | value types | `CameraMode`, `PixelArt`, `PresentScaling`, `LightKind` |
 | `exitium_render` | resources | `RenderSettings` (new fields), `SceneView` (new fields), `RenderStats` (new fields), `SheetStatus`, `PaletteStatus`, `MaterialStatus` (read-only: per `Guid`, the summary and the last error, `custom(readonly = true)`) |
 | `exitium_render` | events | `AnimationFinished`; `RenderAssetKind` gains `Sheet`, `Palette`, `Material` for `RenderAssetReplaced` |
@@ -469,17 +500,19 @@ Agent parity (design rule 1) is met without a new command: this spec adds capabi
 
 | Capability | How an agent does it | Undo and kind |
 |---|---|---|
-| Switch a camera to top-down, sidescroller or isometric, set tile size and level height | `ecs_set_component_field` on `Camera2d.mode` | generic, undoable |
+| Switch a camera to top-down, sidescroller or isometric, set cell, tile size and level height | `ecs_set_field` on `Camera2d.mode` | generic, undoable |
 | Turn a camera into a pixel-art camera (virtual resolution, scaling, steps, bars) | set `Camera2d.pixel` (`None` turns it off) | generic, undoable |
 | Add lights, set ambient, toggle lighting | spawn an entity with `Light2d`; set `Camera2d.ambient`; set `RenderSettings.lighting` | generic, undoable |
 | Give a sprite a normal map, a palette, a palette row, a material, a height, a parallax | set the `Sprite` fields (the pickers list `asset_list` for the kind) | generic, undoable |
 | Import an Aseprite file, a palette or a shader | `asset_import` (the kind comes from the extension) | existing command, undo removes the registration |
 | Mark an image as indexed or as a normal map | `asset_set_settings` with `ImageSettings.role` | existing command, undo restores |
-| **Create a palette from colours** | **`asset_create_palette { path, rows: [{ name, colors: ["#rrggbb", ...] }] }`**, the function `exitium_assets::edit::create_palette` | a command, undo removes the registration and deletes the file it wrote (like `asset_import`). Named here for SP8 to build |
+| **Create a palette from colours** | **`asset_create_palette { path, rows: [{ name, colors: ["#rrggbb", ...] }] }`**, the function `exitium_assets::edit::create_palette` | a command, undo removes the registration and deletes the file it wrote (like `asset_import`). Allowed in Play, as `asset_import` is for a non-`Data` kind (a `.palette` is `Text`; assets D16). Named here for SP8 to build |
 | Inspect a sheet (frames, tags, slices, indexed or not, palette size) | `ecs_get_resource` on `SheetStatus` | read |
 | See why a shader or palette did not apply | `ecs_get_resource` on `MaterialStatus` and `PaletteStatus` (the last error per `Guid`, its generation) | read |
 | Play an animation, change tag or speed | set `SpriteAnimator` fields (`tag`, `playing`, `speed`) | generic, undoable (the edit is the author's intent; the runtime state is `AnimationState`, never saved) |
 | Take a screenshot of any of the above | `Screenshots::request` (v1). A pixel-art camera is captured with the same blit, so the PNG matches the window | read |
+
+**Tool tally** (the rule of `editor-mcp-mvp.md` "Tool list": a spec that adds a tool adds its count). This spec adds exactly **one** tool, `asset_create_palette`: **+1 live and +1 client-visible**. That takes the tally from 112 live and 120 client-visible to **113 live and 121 client-visible**. With the tilemap spec's four tools (#286) merged as well, the totals are 117 live and 125 client-visible. Both are under the 135 client-visible ceiling, and the 150 KB `tools/list` payload holds at the 1.1 KB average (121 tools are about 133 KB). The tool is a command with an undo (a registry entry in `tools/assets.rs`, built by SP8); everything else in the table above is an existing generic tool.
 
 **Editor.** The viewport (the `SceneView` pass) uses the scene's mode, so an isometric project is edited in its projection, and with `SceneView.lit` shows the main camera's lighting. Gizmos (a light's radius circle and cone, a camera's visible rectangle, a follow deadzone) are `DebugDraw` items the editor lane adds; none needs an edge to a new crate. The Aseprite preview panel reads `SheetStore` and plays its own `AnimationState` in the editor lane. Both tools use `Light2d` and `SpriteAnimator` through the generic component commands, so each editor action has the same MCP form.
 
@@ -487,10 +520,10 @@ Agent parity (design rule 1) is met without a new command: this spec adds capabi
 
 | Spec | What it must adopt |
 |---|---|
-| `editor-mcp-mvp.md` (SP8, #149) | The tool `asset_create_palette` and its row above; `ImageRole` in `asset_set_settings`; the asset kinds `aseprite` (and the `.palette` and `.wgsl` extension filters) in the picker; `SheetStatus`, `PaletteStatus` and `MaterialStatus` as readable resources; the parity test's list of new reflected types. |
-| `assets-scene-export.md` (SP4) | Its "Shaders" row of "Hot reload" is answered here (`.wgsl` is `Text`, taken with `take_loaded_guid`); `AssetKind` gains `Aseprite`; `ImageSettings` gains `role`; the manifest's rule "`image` is `Some` only for `Image`" becomes "for `Image` and `Aseprite`". |
-| `render-v1.md` (SP5) | Open questions 6 and 13 are answered here (the `YSort` and `Iso` formulas, `IntegerScale` with a non-integer window, the lighting algorithm). H3's example `Pass::Lights` is not built (D7). |
-| tilemap (SP11, #147) | **Isometric tiles are placed on the ground plane** (cell `(i, j)` at `(i, j)` in cells, `tile` supplying the cell size on screen), with the tile's level as `SpriteDraw.height`, and the camera projects. Top-down tiles sit on layer 0 with no depth sort; props sort by y. The tilemap's lit tiles use `SpriteDraw.normal`. If SP11 already pre-projects tile positions, set `Isometric` with an identity projection in a follow-up; this is open question 2. |
+| `editor-mcp-mvp.md` (SP8, #149) | The tool `asset_create_palette`, its row above and its count in the tally (+1: 113 live, 121 client-visible; Play-allowed); `ImageRole` in `asset_set_settings`; the asset kinds `aseprite` (and the `.palette` and `.wgsl` extension filters) in the picker; `SheetStatus`, `PaletteStatus` and `MaterialStatus` as readable resources; the parity test's list of new reflected types. |
+| `assets-scene-export.md` (SP4) | Its "Shaders" row of "Hot reload" is answered here (`.wgsl` is `Text`, taken with `take_loaded_guid`); `AssetKind` gains `Aseprite`; `ImageSettings` gains `role`; the manifest's rule "`image` is `Some` only for `Image`" becomes "for `Image` and `Aseprite`". **`Payload` and `ImageSettings` must become `#[non_exhaustive]` (with `Default` for `ImageSettings`) in the issue that defines them** (no code exists yet, so this costs nothing now). Without it, `Payload::Aseprite` (AS2) and `ImageSettings.role` (AS3) are source-breaking for any facade or editor code that matches `Payload` or builds `ImageSettings { .. }`, and neither issue could merge inside its footprint. **AS2 and AS3 are Blocked by that amendment issue, AM-SP4** ("Implementation issues"); the facade glue matches `Payload` with a `_` arm. |
+| `render-v1.md` (SP5) | Open questions 6 and 13 are answered here (the `YSort` and `Iso` formulas, `IntegerScale` with a non-integer window, the lighting algorithm). H3's example `Pass::Lights` is not built (D7). **H5 and its wiring section say naga is "already a wgpu dependency" and that no crates.io dependency is added. That holds on native only: on wasm, wgpu's `webgpu` backend does not link naga, so a direct `naga` entry is a new dependency of the web build (about 317 KB gzipped).** |
+| tilemap (SP11, #147, PR #286) | **This spec is the authority on the isometric projection.** The tilemap must match exactly: (1) **Convention.** `Projection::project` for isometric is `S` of "Camera modes and depth sorting": with `u = ground / cell_size`, `screen = ((u.x - u.y) * iso_size.x / 2, -(u.x + u.y) * iso_size.y / 2)`, y up. So logical `+x` runs right and down, `+y` runs left and down, and a larger `x + y` is **nearer and lower on screen**; `unproject` and `screen_to_cell` are `S^-1`. (2) **One setting.** The map's `cell_size`, `iso_size` and `level_height` correspond to the camera mode's `cell`, `tile` and `level_height` and have the same defaults ((16, 16), (32, 16) and 16.0); the camera mode is where the rendered values live. The glue records a tilemap issue when an active isometric camera's three values differ from a map's; it rewrites neither. (3) **Who projects.** The camera projects entity ground positions (this answers #286 open question 1 outright). The glue emits `SpriteDraw` items at the cell-centre **ground** pivot with the tile's `level` as `SpriteDraw.height` and, for a tile whose footprint spans more than one cell, the offset to its front corner as `sort_offset`, and never calls `Projection::project` for drawing; render reads neither `TileDraw.sort` nor `TileDraw.lift`, so both are dropped from the draw path (`sort` as a farness is `-(u.x + u.y)`; `lift` is `level * level_height`). (4) **Parallax.** A layer's parallax is copied to `SpriteDraw.parallax` with the meaning defined in this spec. Top-down tiles sit on layer 0 with no depth sort; props sort by y. The tilemap's lit tiles use `SpriteDraw.normal`. |
 
 ## Dependencies and wiring
 
@@ -500,10 +533,12 @@ Versions checked on 2026-11-29. Both entries go in at **intake 3 (#158)**, which
 
 | Crate | Where | Version | Licence | wasm32 | Why not std |
 |---|---|---|---|---|---|
-| `aseprite-loader` | `exitium_assets`, normal | **0.4.2** (2026-02-19), MSRV 1.70. Default features. Pulls `nom` 8, `flate2` 1 (pure-Rust `miniz_oxide` backend), `itertools` 0.14, `strum` 0.27, `thiserror` 2, `bitflags` 2: 19 packages in the wasm tree, all permissive (MIT, Apache-2.0, `OR` combinations, Zlib, 0BSD). | MIT OR Apache-2.0 | Yes. `cargo check --target wasm32-unknown-unknown` of a crate that calls `AsepriteFile::load`, `render_frame`, `tags`, `frames` and `slices` passes, and so does the native check (scratch crate outside the repo). | The `.aseprite` format is a compressed chunk container with layers, blend modes and indexed colour; a parser is about 1,500 lines of tested code. std has no zlib. |
-| `naga` | `exitium_render`, normal, `default-features = false`, features `wgsl-in` | **30.0.2** (2026-11-12), the version `wgpu` 30.0.2 requires (`^30.0.0`) | MIT OR Apache-2.0 | Yes. A scratch cdylib that parses and validates a WGSL string builds for `wasm32-unknown-unknown`: **965 KB raw, 317 KB gzipped** (`opt-level = "s"`, `lto`). 30 packages, all permissive (Apache-2.0 for `codespan-reporting`, Zlib for `foldhash`, MIT for `libm`). On native it is already in the lock through `wgpu-core`. | H5 chose "validate with naga". The browser can also validate (`createShaderModule` and its error scope), but only **asynchronously**, which would make `create_material` and `replace_material` async on the web and break the all-or-nothing rule at one swap point. A synchronous parse also yields the module the sandbox rules inspect. `wgpu` re-exports naga only behind `naga-ir`, which pulls more. |
+| `aseprite-loader` | `exitium_assets`, normal | **0.4.2** (2026-02-19), MSRV 1.70. Default features. Pulls `nom` 8, `flate2` 1 (pure-Rust `miniz_oxide` backend), `itertools` 0.14, `strum` 0.27, `thiserror` 2, `bitflags` 2: 19 packages in the wasm tree, all permissive (MIT, Apache-2.0, `OR` combinations, Zlib, 0BSD). | MIT OR Apache-2.0 | Yes. `cargo check --target wasm32-unknown-unknown` of a crate that calls `AsepriteFile::load`, `render_frame`, `tags`, `frames` and `slices` passes, and so does the native check (scratch crate outside the repo). The whole crate builds, so the two functions this spec actually uses, `binary::file::parse_file` and `loader::decompress`, are in what was checked. | The `.aseprite` format is a compressed chunk container with layers, blend modes and indexed colour; a parser is about 1,500 lines of tested code. std has no zlib. |
+| `naga` | `exitium_render`, normal, `default-features = false`, features `wgsl-in` | **30.0.2** (2026-11-12), the version `wgpu` 30.0.2 requires (`^30.0.0`) | MIT OR Apache-2.0 | Yes. A scratch cdylib that parses and validates a WGSL string builds for `wasm32-unknown-unknown`: **965 KB raw, 317 KB gzipped** (`opt-level = "s"`, `lto`). 30 packages, all permissive (Apache-2.0 for `codespan-reporting`, Zlib for `foldhash`, MIT for `libm`). **Native:** after intake 1 puts wgpu in `Cargo.lock`, `wgpu-core` already pulls the same `naga` package, so the direct entry adds nothing there. **Web:** wgpu's `webgpu` backend links no naga, so this is a net addition to the web build. | H5 chose "validate with naga". The browser can also validate (`createShaderModule` and its error scope), but only **asynchronously**, which would make `create_material` and `replace_material` async on the web and break the all-or-nothing rule at one swap point. A synchronous parse also yields the module the sandbox rules inspect. `wgpu` re-exports naga only behind `naga-ir`, which pulls more. |
 
 **Cost and fallback.** naga adds about 317 KB gzipped to the web build (about 3% of the 10 MB budget; the roadmap's sizes assume wgpu and glyphon only). The intake PR measures the real figure on the facade's wasm build and records it. If it exceeds 400 KB gzipped, the follow-up is an ADR to validate shaders with the browser on the web (open question 9). Nothing else changes.
+
+**Lockstep guard (naga and wgpu).** The direct `naga` must be the same package as wgpu's, or the native build carries two nagas with no failing check (`deny.toml` has `multiple-versions = "warn"`, so a wgpu bump with a stale `naga = "30"` ships both silently). Two rules: (1) intake 3 writes the `[workspace.dependencies]` entry with the comment `# bump together with wgpu: one naga in Cargo.lock`; (2) R6 adds a native-only integration test in `crates/exitium_render/tests/naga_single.rs` that reads the workspace `Cargo.lock` (found from `CARGO_MANIFEST_DIR`) and **fails unless it holds exactly one `[[package]]` named `naga`**. The test's failure message names the two versions it found and says "bump naga with wgpu". It needs no new crate and stays inside render's footprint.
 
 `cargo deny`: no new licence expression, no `deny.toml` entry. `multiple-versions` already warns for `syn` and others; the intake runs `cargo deny check` and reports it.
 
@@ -515,7 +550,7 @@ None of this is a new edge.
 |---|---|---|
 | `exitium_render -> exitium_assets` and the reverse | **none** (C1) | The glue is in the facade: Aseprite, palette and shader payloads reach render's stores there. |
 | `exitium_render -> exitium_command` | **none** | Render registers no command (D12). |
-| `[workspace.dependencies] aseprite-loader`, `naga` (with the comment: licence, wasm, why not std) | intake 3 | One manifest edit up front. |
+| `[workspace.dependencies] aseprite-loader`, `naga` (with the comment: licence, wasm, why not std; for naga also "bump together with wgpu") | intake 3 | One manifest edit up front. |
 | `crates/exitium_assets/Cargo.toml`: `aseprite-loader` (normal, both targets) | intake 3 | Decoders are `no feature` code like `png`. |
 | `crates/exitium_render/Cargo.toml`: `naga` (normal, both targets) | intake 3 | `material.rs`. |
 | `[[bench]]` entries `depth`, `light`, `pixel` in `crates/exitium_render/Cargo.toml` | the issue that adds each file (inside its footprint, like v1's `camera` and `debug`) | Not a dependency, so not an intake matter. |
@@ -567,11 +602,11 @@ The lighting row assumes lights of ordinary size. **The cost is proportional to 
 
 **Pure CPU** (no adapter; they run in the wasm build check too):
 
-- *Modes.* The projection and its inverse (round trip for `Isometric`, `TopDown`, `Sidescroller` at scale factors 1.0 and 1.5); `world_to_screen_at` heights; `visible_rect` under a rotated iso camera; the cull box after projection; parallax at factors `(1, 1)`, `(0.5, 1)`, `(0, 0)`; `DepthMode` formulas against hand values (a high block next to a low block on the next cell, a wall with `sort_offset`, equal depth ties, negative `-0.0`); the key stays `layer | depth | hint` (v1's key tests unchanged).
+- *Modes.* The projection and its inverse (round trip for `Isometric` with non-default `cell` and `tile`, `TopDown`, `Sidescroller` at scale factors 1.0 and 1.5); the four diamond corners of cell `(0, 0)` and the rule "a larger `x + y` is lower on screen"; `resolve` builds the view from `P0(center)` (an iso camera centred on a cell puts that cell's centre at the view centre, with and without pixel snap, and an `f = (0, 0)` item stays fixed while the camera moves); `world_to_screen_at` heights; `visible_rect` under a rotated iso camera; the cull box after projection; parallax at factors `(1, 1)`, `(0.5, 1)`, `(0, 0)`; `DepthMode` formulas against hand values (a high block next to a low block on the next cell, a wall with `sort_offset`, equal depth ties, negative `-0.0`); the key stays `layer | depth | hint` (v1's key tests unchanged).
 - *Pixel art.* `present_transform` for `IntegerScale` (exact, odd window, window smaller than the image falls back to `Fit`), `Fit` and `Stretch`; the 1.5x display case (`k` counts physical pixels); `resolve` with `pixel` (translation snapped, `subpixel` in `[-0.5, 0.5]`, odd resolution); `screen_to_world` through `screen_from_target` round trip with bars and shift (property test); rotation steps (`n = 4` equals quarter turns exactly, `n = 16`, a sheared affine untouched); exact quarter turns from `0 / 1 / -1`.
 - *Lighting.* `LightPlan` filter, transform, cull, rank order, the 64 cap, the tile bin and the 16 per tile overflow with counts, determinism under shuffled input, one directional light only, non-finite values; `LightGpu` size and offsets (64 bytes); `light_term` against hand values for point, spot and directional with flat and tilted normals.
-- *Materials.* The sandbox: a module with a `var`, an entry point, a `loop`, a `for`, a missing or wrong `material_color`, an `engine_` name, an oversized source, each rejected with a message naming the line; a legal shader accepted; `replace_material` with a bad shader keeps the old pipeline (`compile_count` spy) and the same handle; first load and replace call the same `compile_material` (the spy).
-- *Assets.* `decode_aseprite` over files built in the test (a 150-line writer: header, layer, cel, tags, palette and slice chunks, uncompressed and zlib cels; no binary fixture is committed, and one real file from the parser's own test set may be added with its licence for a compatibility test): frame order and durations, tags with each direction and repeat, slices with pivot and nine-patch, hidden layers excluded, the grid packer (1, 5 and 64 frames, the 2048 limit), an indexed file keeps indices, the transparent index, layer order in index space, a tilemap layer is skipped and counted, corrupt and truncated input never panics (a short fuzz loop over the first 64 bytes). Indexed PNG at 1, 2, 4 and 8 bits with `tRNS`, and a non-indexed PNG with `Indexed` is an error. `parse_palette` and `write_palette` round trip, limits and bad colours name the row. `ImageSettings` text loads without `role`.
+- *Materials.* The sandbox, on the assembled module: a module with a `var`, an entry point, an `override`, a `loop`, a `for`, a `while`, a read of a template global, a call into a template function, a missing or wrong `material_color`, an `engine_` name, an oversized source, a brace imbalance that swallows the template, a call chain of depth 9 and one that expands past 256 calls, each rejected with a message naming the line (and the error line numbers equal the user file's, because the template is appended); a legal shader that names `MaterialIn` accepted; the lit and unlit pipelines differ only by the `LIT` constant (the source hash is equal); the trusted palette material compiles while the same text as a user shader is rejected; `crates/exitium_render/tests/naga_single.rs` finds exactly one `naga` in `Cargo.lock`; `replace_material` with a bad shader keeps the old pipeline (`compile_count` spy) and the same handle; first load and replace call the same `compile_material` (the spy).
+- *Assets.* `decode_aseprite` over files built in the test (a 150-line writer: header, layer, cel, tags, palette and slice chunks, uncompressed and zlib cels; no binary fixture is committed, and one real file from the parser's own test set may be added with its licence for a compatibility test): frame order and durations, tags with each direction and repeat, slices with pivot and nine-patch, hidden layers and layers under a hidden group excluded, the grid packer (1, 5 and 64 frames, the 2048 limit), an indexed file keeps indices, the transparent index, layer order in index space, a non-Normal blend mode drawn as Normal and counted, `role = Normal` on an RGB file gives a `Linear` atlas and on an indexed file is a decode error, **a tilemap layer is rejected** with its hint and a later layer is never misattributed. **Corrupt input never panics and never allocates from a declared size.** A **whole-file fuzz** (the `aseprite/fuzz` test, seeded, 20,000 cases, run by `cargo test`): take a valid built file, then mutate (a) every byte position in turn to 0x00, 0xFF and a random value, (b) every declared length field (file size, frame size, chunk size, cel width and height, zlib stream length) to 0, 1, `len - 1`, `len + 1` and `u32::MAX`, (c) truncate at every offset, (d) flip bits inside the zlib streams, (e) point linked cels and layer indices out of range; each case must return `Ok` or `Err(Decode | TooLarge)`. Specific cases: a header that declares a 65535 x 65535 cel in a 200-byte file returns `TooLarge` or `Decode` in under 10 ms without allocating the cel (a counting allocator in the test asserts peak bytes below 1 MiB), and a zip-bomb cel (a tiny stream that expands past its declared size) is an error. Indexed PNG at 1, 2, 4 and 8 bits with `tRNS`, and a non-indexed PNG with `Indexed` is an error. `parse_palette` and `write_palette` round trip, limits and bad colours name the row. `ImageSettings` text loads without `role`.
 - *Animation.* Frame sequences for each direction and `repeat`, ping-pong endpoints, `once`, speed, a zero duration, a frame clamp after a reload, `AnimationFinished` sent once, `AnimationState` never in a saved scene, extraction does not write `Sprite`.
 - *Follow.* Deadzone, damping and bounds (fits and does not fit), a unit test with a manual `dt`.
 - *Reload rules.* For each consumer, "first load equals reload" and "bad reload keeps the good value" (shader: pipeline kept, `AssetFailed { reload: true }`; Aseprite: the server keeps `Ready` and the glue is not called; palette: texture kept), the swap-atomicity test below, and `take_loaded_guid`: a `.ui` payload is never taken by the shader or palette glue and the reverse, an unwanted `Guid` stays queued and shows in `undelivered_bytes`.
@@ -591,6 +626,9 @@ The lighting row assumes lights of ordinary size. **The cost is proportional to 
 | `mode_topdown_ysort`, `mode_iso_levels`, `mode_iso_projection`, `mode_side_parallax` | overlapping sprites in y order with a raised one; a staircase of blocks and a tall wall with `sort_offset`; the iso grid projection; three parallax planes while the camera moves |
 | `material_tint_flash`, `material_reload`, `material_bad_reload` | a user shader, the same sprite after a good reload, and after a bad one (identical to the previous golden) |
 | `animation_frames` | a sprite sheet on frames 0, 1, 2 |
+| `animation_normal_lit` | an animated sheet on frames 0 and 1, lit from the side, with a normal map from a second `.aseprite` file imported with `role = Normal` (the atlas is `Linear`, `bad_normal_maps` is 0) |
+| `light_normal_size_mismatch` | a normal map of a different size draws flat and counts `normal_size_mismatch` |
+| `palette_material_precedence` | a sprite with both a `palette` and a `material` draws with the material and counts `palette_ignored` |
 
 Also headless: the **swap-atomicity test** (a sheet reload while `max_upload_mpx_per_frame` is small, so the upload takes several frames: every frame between must equal either the old golden or the new one, never new rectangles on the old atlas); the screenshot of a pixel-art camera equals the window frame (the same blit); the frame plan truth table of v1 re-run with `Pass::Fullscreen` in the input; `draw_cameras_to_surface = false` drops the blit and keeps the screenshot; lit and unlit passes with different slots keep their light ranges when the flag toggles.
 
@@ -601,14 +639,14 @@ Also headless: the **swap-atomicity test** (a sheet reload while `max_upload_mpx
 ## Open questions
 
 1. **Reference GPU.** D13 proposes an integrated Intel UHD 630 class GPU at 1080p on DX12, with budgets as added time. The owner may not have that GPU: the first measuring PR records the machine used and its unlit baseline, and the owner confirms or names another. Budgets stay relative to the same machine's unlit run.
-2. **Isometric conventions with the tilemap (SP11, #147).** This spec assumes iso tiles are placed in ground-plane cells and the camera projects. If #147 pre-projects tile positions, `Isometric` needs a `project: false` setting (the depth formula would then use the screen y); the change is one field and one branch. Decide when both specs have merged.
+2. **Map and camera iso settings can still differ.** The convention, the formula and who projects are settled here and recorded for the tilemap spec ("Recorded for other specs"). What remains is that a map keeps its own `cell_size`, `iso_size` and `level_height` fields next to the camera's `cell`, `tile` and `level_height`. This spec only has the glue report a mismatch. Deriving the map's values from the camera, or the reverse, with a single stored copy is a possible simplification once both specs have merged.
 3. **Normal-map convention.** Green is up (OpenGL style). Many tools export green down (DirectX style). A `ImageRole::Normal` flip option is additive.
 4. **Light shape under an isometric camera.** A circle on the screen is simple and matches a top-down feel. A ground-plane circle (an ellipse on the screen, `tile.x : tile.y`) matches the world better. Additive: a flag on `Light2d`.
 5. **Shadows and occluders.** Out of the MVP. The tile table and the per-light loop leave room for a shadow-map or ray-march term per light.
-6. **Aseprite extras.** Tilemap layers, linked cels, trimmed frames (saves atlas memory), a gutter for `Linear` filtering, and deduplicating identical cels. None is needed for `Nearest` pixel art.
+6. **Aseprite extras.** Tilemap layers (rejected today), blend modes other than Normal (drawn as Normal and counted), trimmed frames (saves atlas memory), a gutter for `Linear` filtering, and deduplicating identical cels. None is needed for `Nearest` pixel art. If whole-file fuzzing finds a panic inside `parse_file` that our pre-scan cannot prevent, the fallback is option (c), an in-house parser of the subset (about 700 lines), behind the same `decode_aseprite` signature.
 7. **Redrawn rotation (RotSprite).** A pixel-art-aware rotation of the source texture would look better than nearest sampling at arbitrary angles. It is an importer or material feature, additive.
 8. **Wasted virtual pass.** With `draw_cameras_to_surface == false` the virtual camera pass still renders into its texture. A `feeds_surface` flag on `CameraPass` that `plan_frame` drops with the blit removes it. Recorded, not done ("not optimized"); only the editor pays.
-9. **naga on the web.** 317 KB gzipped is acceptable (D13's cost note). If the size budget tightens, validate with the browser (async) on the web and keep naga native-only, which makes shader creation asynchronous there.
+9. **naga on the web.** 317 KB gzipped is acceptable (the "Cost and fallback" note). If the size budget tightens, validate with the browser (async) on the web and keep naga native-only, which makes shader creation asynchronous there.
 10. **`SpriteDraw` size.** The seven new fields grow it by about 48 bytes. R1 measures `batch/build` and `extract/sprites` before and after; if either moves over 5%, the fallback is a parallel `Vec<SpriteExtra>` written only for sprites that use an extra.
 11. **Palette cycling.** Animated palettes work by editing `palette_row` or palette colours from a game system. A built-in `PaletteCycle` component is additive.
 12. **User material inputs.** A `.material` file that declares uniforms and textures, so a shader can take parameters and sample, is additive on `MaterialDesc`. It needs a deliberate widening of the sandbox rules (bounded loops, texture binding limits).
@@ -618,11 +656,25 @@ Also headless: the **swap-atomicity test** (a sheet reload while `max_upload_mpx
 
 ## Implementation issues
 
-The architect files these with the `file-issue` skill in the MVP milestone after this spec merges, each with the literal `## Footprint` block shown, acceptance criteria, an `area:*` label and `Blocked by` lines. Every issue is about 600 changed lines or fewer. **Every issue is `Blocked by` intake 3 (#158)** (C6: Stage 4 lanes); `Blocked by` among the lane's own issues are named by slice here and rewritten to `#N` when filed. `exitium_render` and `exitium_assets` are separate crates with no edge, so the two lanes run side by side; within the render lane only one issue is in flight (R1). The facade issues hold `crates/exitium/` and run one at a time.
+The architect files these with the `file-issue` skill in the MVP milestone after this spec merges, each with the literal `## Footprint` block shown, acceptance criteria, an `area:*` label and `Blocked by` lines. **Every issue is about 600 changed lines or fewer, and each estimate counts test code and bench code** (golden files are binary and are not counted; the PR lists them). **Every issue is `Blocked by` intake 3 (#158)** (C6: Stage 4 lanes); `Blocked by` among the lane's own issues are named by slice here and rewritten to `#N` when filed. `exitium_render` and `exitium_assets` are separate crates with no edge, so the two lanes run side by side; within the render lane only one issue is in flight (R1: they share a crate). The facade issues hold `crates/exitium/` and run one at a time.
+
+**24 issues:** 17 render, 4 assets, 3 facade, plus one amendment issue (AM-SP4) that is not part of the 24. Four issues of the first draft (materials, the lit pipeline, the stores, Aseprite decode) were split at the points below so none sits at the ceiling. The roadmap's Stage 4 lane sizes ("about 14" for render v2, "about 3" for Aseprite) are now 17 and 4; the architect corrects them in the roadmap when the roadmap is next amended, and files these as written.
+
+**AM-SP4. `docs(spec): assets-scene-export Payload and ImageSettings become non_exhaustive`** (about 40 lines)
+```
+## Footprint
+- Edits: docs/specs/assets-scene-export.md
+- Governs: crates/exitium_assets/
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: the amendment recorded in "Recorded for other specs": `#[non_exhaustive]` on `Payload` and on `ImageSettings` (with `Default`) in the spec's definitions and in the issue that creates them, plus the shaders and `Aseprite` rows of that spec.
+- Acceptance: both types carry the attribute in the spec; the issue that implements them lists an external-crate doc-test that builds `ImageSettings` with `..Default::default()`.
+- Blocked by: #158.
 
 Render lane (`area:render`, in this order):
 
-**R1. `feat(render): camera modes, projection, height and depth modes`** (about 550 lines)
+**R1. `feat(render): camera modes, projection, height and depth modes`** (about 580 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -630,11 +682,11 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `camera.rs` (`CameraMode`, `CameraView.mode`, the projection and inverse, `world_to_screen_at`, `visible_rect`), `batch.rs` (`SpriteDraw.height`, `sort_offset`, `parallax`; step 1 and 2; `DepthMode::{YSort, Iso}`), `benches/depth.rs` and its `[[bench]]` entry.
-- Acceptance: the formulas of "Camera modes and depth sorting" with the unit tests of the test plan; `Sidescroller` is bit-identical to v1 (all v1 tests and goldens unchanged); `batch/depth_key_sort` <= 0.5 ms; `batch/build` and `extract`-side benches within 5% of v1, with the numbers before and after in the PR (open question 10, with the fallback if needed); new public types are `#[non_exhaustive]` with `Default`; an external-crate doc-test builds them.
+- Scope: `camera.rs` (`CameraMode` with `cell`, `tile` and `level_height`, `CameraView.mode`, `P0` and its inverse, `resolve` building the view from `P0(center)`, `world_to_screen_at`, `visible_rect`), `batch.rs` (`SpriteDraw.height`, `sort_offset`, `parallax`; steps 1 and 2; `DepthMode::{YSort, Iso}`), `benches/depth.rs` and its `[[bench]]` entry.
+- Acceptance: the exact formulas of "Camera modes and depth sorting" with the unit tests of the test plan (corners of cell `(0, 0)`, a larger `x + y` lower on screen, the view from the projected centre, parallax factors); `Sidescroller` is bit-identical to v1 (all v1 tests and goldens unchanged); `batch/depth_key_sort` <= 0.5 ms; `batch/build` and `extract`-side benches within 5% of v1, with the numbers before and after in the PR (open question 10, with the fallback if needed); new public types are `#[non_exhaustive]` with `Default`; an external-crate doc-test builds them.
 - Blocked by: #158.
 
-**R2. `feat(render): pixel-art camera math and the present transform`** (about 450 lines)
+**R2. `feat(render): pixel-art camera math and the present transform`** (about 520 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -646,7 +698,7 @@ Render lane (`area:render`, in this order):
 - Acceptance: every pure test of "Pixel art" in the test plan; `screen_to_world` round trip property test including bars and shift; `camera/resolve` budgets; `pixel/present_transform` <= 50 ns.
 - Blocked by: #158, R1.
 
-**R3. `feat(render): Pass::Fullscreen blit and integer-scale present`** (about 500 lines)
+**R3. `feat(render): Pass::Fullscreen blit and integer-scale present`** (about 560 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -658,7 +710,7 @@ Render lane (`area:render`, in this order):
 - Acceptance: goldens `pixel_integer_2x`, `pixel_integer_3x_letterbox`, `pixel_fit_small_window`, `pixel_subpixel_shift`, `pixel_rotation_90_exact` (a virtual target made by hand, no ECS); the frame plan tests with `Pass::Fullscreen`; the capacity test; the example ran in Chrome (v1's rule).
 - Blocked by: #158, R2.
 
-**R4. `feat(render): plugin: pixel-art cameras, mode fields and the virtual target pairs`** (about 550 lines)
+**R4. `feat(render): plugin: pixel-art cameras, mode fields and the virtual target pairs`** (about 580 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -670,7 +722,7 @@ Render lane (`area:render`, in this order):
 - Acceptance: a headless app with a pixel-art `Camera2d` renders the golden through the window path and through `Screenshots` and the two match; `draw_cameras_to_surface = false` drops the blit; an old scene without the new fields loads; the text round trip and the schema hash pins are updated; the inspector attributes (ranges, tooltips).
 - Blocked by: #158, R3.
 
-**R5. `feat(render): plugin: Sprite height, sort offset and parallax, CameraFollow`** (about 450 lines)
+**R5. `feat(render): plugin: Sprite height, sort offset and parallax, CameraFollow`** (about 520 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -678,11 +730,11 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: the three `Sprite` fields, `Parallax`, `CameraFollow` and `camera_follow` (`PostUpdate`, before `PROPAGATE`), extraction.
+- Scope: the `Sprite` fields `height`, `sort_offset` and `parallax` (the one definition of parallax; there is no `Parallax` component), `CameraFollow` and `camera_follow` (`PostUpdate`, before `PROPAGATE`), extraction.
 - Acceptance: goldens `mode_topdown_ysort`, `mode_iso_levels`, `mode_iso_projection`, `mode_side_parallax` through a headless app; the follow unit tests (deadzone, damping, bounds); the system does nothing without a target; `extract/sprites` within 5%.
 - Blocked by: #158, R4.
 
-**R6. `feat(render): materials, the sandbox and replace_material`** (about 600 lines)
+**R6. `feat(render): material validation and the sandbox (pure CPU)`** (about 520 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -690,11 +742,11 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `material.rs`, `material.wgsl` (the template), the pipeline cache keyed by `(shader hash, lit, format)`, bind group 3 and the instance `user` word read by the sprite shader, `SpriteDraw.material` and `user` with the run key, `RenderError::Shader`, `set_shader_time`.
-- Acceptance: the sandbox rules and their messages, `replace_material` all or nothing with the compile spy, goldens `material_tint_flash`, `material_reload`, `material_bad_reload`; `material/validate` <= 2 ms; the `naga` use compiles for `wasm32`; the example ran in Chrome.
+- Scope: `material.rs` (`Material`, `MaterialDesc`), the sandbox in its own file, the template `material.wgsl` (text, appended after the user source), `RenderError::Shader`, `validate_material` (assemble, parse with naga, apply the rules to the user byte range, validate with `Capabilities::empty()`), `tests/naga_single.rs`, `benches/material.rs`. No GPU call.
+- Acceptance: every sandbox case of the test plan with line numbers equal to the user file's (globals, template calls, loops, call depth and expansion, boundary-crossing items, reserved names, size); `material/validate` <= 2 ms; the `naga` use compiles for `wasm32`; `tests/naga_single.rs` fails unless `Cargo.lock` holds exactly one `naga`.
 - Blocked by: #158, R5.
 
-**R7. `feat(render): the palette material and indexed sprites`** (about 450 lines)
+**R7. `feat(render): materials: pipeline cache, bind group 3 and replace_material`** (about 560 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -702,11 +754,23 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `Renderer::palette_material`, the palette variant of the template, `PaletteData` to the 256 x rows texture, row clamping, run keys per material.
-- Acceptance: goldens `palette_row_0`, `palette_row_1`, `palette_reload` (renderer-level); a palette hot swap keeps the handle and shows next frame; the palette overhead measured by the example is within the roadmap row (5%).
+- Scope: `create_material`, `replace_material` (all or nothing), `destroy_material`, `set_shader_time`, the pipeline cache keyed by `(shader hash, lit, format)` with the `LIT` override constant, bind group 3 and the instance `user` word read by the sprite shader, `SpriteDraw.material` and `user` with the run key.
+- Acceptance: `replace_material` with a bad shader keeps the old pipeline and the same handle (the compile spy), first load and replace call the same `compile_material`; goldens `material_tint_flash`, `material_reload`, `material_bad_reload`; the example ran in Chrome with a material and no uncaptured error.
 - Blocked by: #158, R6.
 
-**R8. `feat(render): light planning (CPU) and the normal-map slot`** (about 500 lines)
+**R8. `feat(render): the palette material and indexed sprites`** (about 480 lines with tests)
+```
+## Footprint
+- Edits: crates/exitium_render/
+- Governs: none
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: `Renderer::palette_material` (trusted source, skips the sandbox), `PaletteData` to the 256 x rows texture, row clamping, run keys per material.
+- Acceptance: goldens `palette_row_0`, `palette_row_1`, `palette_reload` (renderer-level); a palette hot swap keeps the handle and shows next frame; the palette overhead measured by the example is within the roadmap row (5%).
+- Blocked by: #158, R7.
+
+**R9. `feat(render): light planning (CPU) and the normal-map slot`** (about 540 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -716,21 +780,9 @@ Render lane (`area:render`, in this order):
 ```
 - Scope: `light.rs` (`LightDraw`, `LightKind`, `LightPlan`, `LightGpu`, `light_term`), `DrawList::light`, `SpriteDraw.normal` and `lit` with the run key, `benches/light.rs` and its entry.
 - Acceptance: every lighting unit test of the test plan; `light/plan` budgets; `LightGpu` is 64 bytes with pinned offsets; no GPU code yet beyond the run key.
-- Blocked by: #158, R7.
-
-**R9. `feat(render): the lit sprite pipeline`** (about 600 lines)
-```
-## Footprint
-- Edits: crates/exitium_render/
-- Governs: none
-- Hotspots: none
-- New crate edges: none
-```
-- Scope: the lit variant of `sprite.wgsl`, group 0 bindings 1 and 2 with dynamic offsets and the per-slot ranges, group 2 and the flat normal texture, `Camera::ambient`, `RenderSettings.lighting` hook (renderer side), `RenderStats` light counters.
-- Acceptance: goldens `light_point_flat`, `light_point_normal`, `light_spot`, `light_directional`, `light_ambient_only`, `light_unlit_sprite`, `light_tile_overflow`, `light_virtual_target`; the GPU result matches `light_term` at the sampled pixels; a non-`Linear` normal map draws flat and counts; the example ran in Chrome.
 - Blocked by: #158, R8.
 
-**R10. `feat(render): plugin: Light2d, LightingPlugin and the new Sprite fields`** (about 450 lines)
+**R10. `feat(render): the lit sprite shader and its bindings`** (about 520 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -738,11 +790,11 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `Light2d`, `LightingPlugin` and `extract_lights`, `Camera2d.ambient`, `Sprite.normal`, `lit`, `palette`, `palette_row`, `material`, `user` and their extraction, `RenderSettings.lighting` and `max_material_compiles_per_frame`.
-- Acceptance: a headless app golden with lights and a normal-mapped sprite; `extract/lights` budget; text round trip, schema pins and inspector attributes; an old scene loads.
+- Scope: the lit path of `sprite.wgsl` selected by the `LIT` override, group 0 bindings 1 and 2 with dynamic offsets and the per-slot ranges, the 256-byte zeroed dummy for unlit passes, the pass uniform fields, group 2 and the flat normal texture, `Camera::ambient` on the renderer side.
+- Acceptance: golden `light_point_flat` and the GPU-versus-`light_term` comparison at sampled pixels; an unlit pass binds the dummy with no uncaptured wgpu error (a test that fails on any validation error); lit and unlit passes with different slots keep their ranges when `draw_cameras_to_surface` toggles; the example ran in Chrome (storage buffers read in the fragment stage).
 - Blocked by: #158, R9.
 
-**R11. `feat(render): plugin: attachments, SheetStore, PaletteStore and MaterialStore`** (about 600 lines)
+**R11. `test(render): lighting goldens, normal-map rules and light counters`** (about 400 lines, mostly tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -750,11 +802,47 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `TextureStore::insert_with` and `TextureAttachment`, the stores of "Stage 2: the plugin additions", the `wanted` bookkeeping helpers the glue uses, the compile queue and its cap, `SheetStatus`, `PaletteStatus`, `MaterialStatus`, `RenderAssetKind` additions.
-- Acceptance: the swap-atomicity test; first load equals reload and a bad reload keeps the good value for each store (the test plan names them); `materials_pending` and the one-compile-per-frame cap; the stores' summaries are reflected and read-only.
+- Scope: the `RenderStats` light counters (`lights_submitted`, `lights_drawn`, `lights_dropped`, `light_tile_overflow`), `bad_normal_maps` and `normal_size_mismatch` rules, and the remaining lighting goldens.
+- Acceptance: goldens `light_point_normal`, `light_spot`, `light_directional`, `light_ambient_only`, `light_unlit_sprite`, `light_tile_overflow`, `light_virtual_target`, `light_normal_size_mismatch`; a non-`Linear` normal map draws flat and counts; counters follow the lifetime rule of render-v1.md.
 - Blocked by: #158, R10.
 
-**R12. `feat(render): plugin: SpriteAnimator and sheet playback`** (about 450 lines)
+**R12. `feat(render): plugin: Light2d, LightingPlugin and the new Sprite fields`** (about 500 lines with tests)
+```
+## Footprint
+- Edits: crates/exitium_render/
+- Governs: none
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: `Light2d`, `LightingPlugin` and `extract_lights`, `Camera2d.ambient`, `Sprite.normal`, `lit`, `palette`, `palette_row`, `material`, `user` and their extraction (including the palette-versus-material precedence and `palette_ignored`), `RenderSettings.lighting` and `max_material_compiles_per_frame`.
+- Acceptance: a headless app golden with lights and a normal-mapped sprite; golden `palette_material_precedence`; `extract/lights` budget; text round trip, schema pins and inspector attributes; an old scene loads.
+- Blocked by: #158, R11.
+
+**R13. `feat(render): plugin: texture attachments and atomic sheet swaps`** (about 420 lines with tests)
+```
+## Footprint
+- Edits: crates/exitium_render/
+- Governs: none
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: `TextureStore::insert_with` and `TextureAttachment`, `flush` applying the attachment in the step that completes the upload, dropping it with a failed or superseded entry, the `RenderAssetKind` additions.
+- Acceptance: the swap-atomicity test (a reload with a small `max_upload_mpx_per_frame`: every frame between equals the old golden or the new one); an attachment is dropped with a failed upload; a plain `insert` is unchanged (v1 tests pass).
+- Blocked by: #158, R12.
+
+**R14. `feat(render): plugin: SheetStore, PaletteStore and MaterialStore`** (about 560 lines with tests)
+```
+## Footprint
+- Edits: crates/exitium_render/
+- Governs: none
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: the three stores of "Stage 2: the plugin additions", the `wanted` bookkeeping helpers the glue uses, the compile queue and its cap, `SheetStatus`, `PaletteStatus`, `MaterialStatus`.
+- Acceptance: first load equals reload and a bad reload keeps the good value for each store (the test plan names them); `materials_pending` and the one-compile-per-frame cap; a replaced material keeps its old pipeline until the new one compiles; the stores' summaries are reflected and read-only.
+- Blocked by: #158, R13.
+
+**R15. `feat(render): plugin: SpriteAnimator and sheet playback`** (about 520 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -763,10 +851,10 @@ Render lane (`area:render`, in this order):
 - New crate edges: none
 ```
 - Scope: `SpriteAnimator`, `AnimationState`, `AnimationFinished`, `animate_sprites`, extraction from the sheet, the `pivot_slice` anchor.
-- Acceptance: the animation unit tests of the test plan; golden `animation_frames`; `animate/tick` <= 0.3 ms; `AnimationState` is never in a saved scene; extraction leaves `Sprite` untouched.
-- Blocked by: #158, R11.
+- Acceptance: the animation unit tests of the test plan; goldens `animation_frames` and `animation_normal_lit`; `animate/tick` <= 0.3 ms; `AnimationState` is never in a saved scene; extraction leaves `Sprite` untouched.
+- Blocked by: #158, R14.
 
-**R13. `test(render): 2D breadth budget example, remaining goldens and wasm check`** (about 450 lines)
+**R16. `test(render): 2D breadth budget example, remaining goldens and wasm check`** (about 450 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -776,9 +864,9 @@ Render lane (`area:render`, in this order):
 ```
 - Scope: `examples/render_2d_budget.rs` (the scenes of "Performance", the frame-time delta method, the golden regeneration switch), any golden of the test plan not yet added, a Chrome run note, `crates/exitium_render/CLAUDE.md` updated for Stage 4.
 - Acceptance: the example builds for `wasm32` and runs on Windows; it prints the four budget rows and the overflow case; the PR reports the numbers on the reference machine and names it (open question 1); `cargo xtask ci all` passes.
-- Blocked by: #158, R12.
+- Blocked by: #158, R15.
 
-**R14. `feat(render): inspector and schema polish for the Stage 4 types`** (about 300 lines)
+**R17. `feat(render): inspector and schema polish for the Stage 4 types`** (about 300 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_render/
@@ -786,13 +874,13 @@ Render lane (`area:render`, in this order):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `custom(widget = "asset")` and kinds on the new `Guid` fields, ranges and tooltips, `readonly` on the status resources, defaults audit, the external-crate doc-tests for every new `#[non_exhaustive]` type.
+- Scope: `custom(widget = "asset")` and kinds on the new `Guid` fields, ranges and tooltips (including "`user` is ignored with a palette"), `readonly` on the status resources, defaults audit, the external-crate doc-tests for every new `#[non_exhaustive]` type.
 - Acceptance: the reflected-surface table of this spec is complete and tested (a test lists the types and compares with the registry); schema hashes pinned.
-- Blocked by: #158, R13.
+- Blocked by: #158, R16.
 
 Assets lane (`area:assets`; independent of the render lane, serial within it):
 
-**AS1. `feat(assets): Aseprite decode and grid atlas`** (about 600 lines)
+**AS1. `feat(assets): Aseprite validation, compositor and grid atlas`** (about 580 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_assets/
@@ -800,11 +888,11 @@ Assets lane (`area:assets`; independent of the render lane, serial within it):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `aseprite.rs`, `AssetKind::Aseprite`, `Payload::Aseprite`, the extension rows `aseprite` and `ase`, default `ImageSettings` for the kind, tags, slices, limits, the test writer for `.ase` files, `benches/aseprite.rs`.
-- Acceptance: the RGBA half of the assets test group in the test plan; `aseprite/decode` <= 8 ms; the web decode path compiles and a web test decodes a built file; corrupt input never panics; the server delivers `generation 2` for a reload and keeps `Ready` on a corrupt file.
+- Scope: `aseprite.rs`: the pre-scan, the use of `binary::file::parse_file` and `loader::decompress` only, the cel checks, the RGB and greyscale compositor (Normal blend, group visibility), the grid packer, `DecodedAseprite` with frames and durations, the test writer for `.ase` files, the whole-file fuzz test, `benches/aseprite.rs`. No kind, payload or server change yet.
+- Acceptance: the RGBA half of the assets test group in the test plan; **the whole-file fuzz of the test plan passes** (every byte, every length field, every truncation, no panic, no allocation from a declared size); the 65535 x 65535 cel case fails fast under the counting allocator; a tilemap layer is rejected with its hint; `aseprite/decode` <= 8 ms; the module compiles for `wasm32`.
 - Blocked by: #158.
 
-**AS2. `feat(assets): indexed colour (ImageRole, indexed PNG, indexed Aseprite)`** (about 500 lines)
+**AS2. `feat(assets): the Aseprite kind, payload, tags, slices and reload plumbing`** (about 480 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_assets/
@@ -812,11 +900,23 @@ Assets lane (`area:assets`; independent of the render lane, serial within it):
 - Hotspots: none
 - New crate edges: none
 ```
-- Scope: `ImageSettings.role` and `ImageRole` (additive manifest field), the indexed PNG path in `image.rs`, the index-space compositor in `aseprite.rs`, `DecodedPalette`, `aseprite/decode_indexed`.
-- Acceptance: the indexed half of the test plan (1, 2, 4, 8 bit PNG, `tRNS`, wrong role, transparent index, layer order); a manifest without `role` loads; `asset_set_settings` can set it (no new function: `set_image_settings` takes the new field).
-- Blocked by: #158, AS1.
+- Scope: `AssetKind::Aseprite`, `Payload::Aseprite`, the extension rows `aseprite` and `ase`, the default `ImageSettings` of the kind (in `registry.rs` and `manifest.rs`), tags and slices in `DecodedAseprite`, the dispatch in `server.rs` and `web.rs`.
+- Acceptance: tags with each direction and repeat, slices with pivot and nine-patch; the server delivers `generation 2` for a reload and keeps `Ready` on a corrupt file; the web decode path compiles and a web test decodes a built file; `Payload` has an external-crate doc-test that matches it with a `_` arm.
+- Blocked by: #158, AS1, AM-SP4.
 
-**AS3. `feat(assets): .palette and .wgsl assets and create_palette`** (about 450 lines)
+**AS3. `feat(assets): indexed colour (ImageRole, indexed PNG, indexed Aseprite)`** (about 560 lines with tests)
+```
+## Footprint
+- Edits: crates/exitium_assets/
+- Governs: none
+- Hotspots: none
+- New crate edges: none
+```
+- Scope: `ImageSettings.role` and `ImageRole` (additive manifest field), the indexed PNG path in `image.rs`, the index-space compositor in `aseprite.rs`, `role = Normal` and `role = Indexed` rules for the Aseprite kind, `DecodedPalette`, `aseprite/decode_indexed`.
+- Acceptance: the indexed half of the test plan (1, 2, 4, 8 bit PNG, `tRNS`, wrong role, transparent index, layer order); `role = Normal` on an RGB file gives a `Linear` atlas flag and on an indexed file a decode error; a manifest without `role` loads; `asset_set_settings` can set it (no new function: `set_image_settings` takes the new field); an external-crate doc-test builds `ImageSettings` with `..Default::default()`.
+- Blocked by: #158, AS2, AM-SP4.
+
+**AS4. `feat(assets): .palette and .wgsl assets and create_palette`** (about 500 lines with tests)
 ```
 ## Footprint
 - Edits: crates/exitium_assets/
@@ -826,11 +926,11 @@ Assets lane (`area:assets`; independent of the render lane, serial within it):
 ```
 - Scope: `palette.rs` (`PaletteFile`, `parse_palette`, `write_palette`), the extension rows `palette` and `wgsl` (both `Text`), `edit::create_palette` (feature `manifest`, atomic write and register), `palette/parse`.
 - Acceptance: round trip and limits tests; `create_palette` undo removes the registration and the file; `PaletteFile` is reflected and its schema is pinned; `asset_list` shows the new kinds' files as `Text`.
-- Blocked by: #158, AS2.
+- Blocked by: #158, AS3.
 
-Facade glue (`area:facade`; each `Edits: none`, `Hotspots: crates/exitium/`, so one at a time; ordered after the Stage 4 glue of the roadmap's facade lane by R2 of the factory rules):
+Facade glue (`area:facade`; each `Edits: none`, `Hotspots: crates/exitium/`, so one at a time. The facade depends on `exitium_render` and `exitium_assets`, so the orchestrator's conflict check holds each of these until the render and assets issues it reads have finished; the `Blocked by` lines below say the same in writing):
 
-**FG1. `feat(exitium): Aseprite, indexed image and palette glue`** (about 400 lines)
+**FG1. `feat(exitium): Aseprite, indexed image and palette glue`** (about 420 lines with tests)
 ```
 ## Footprint
 - Edits: none
@@ -838,11 +938,11 @@ Facade glue (`area:facade`; each `Edits: none`, `Hotspots: crates/exitium/`, so 
 - Hotspots: crates/exitium/
 - New crate edges: none
 ```
-- Scope: the glue systems of "Reload rules" for `Aseprite`, indexed images and `.palette` files: the `wanted` sets, `request`, `take_loaded_guid`, the conversion to render's `SheetData`, `PaletteData` and `TextureAttachment`, `asset_failed` events with `reload`.
-- Acceptance: a headless facade test imports a built `.aseprite`, plays a tag and compares a golden; the reload tests of the plan end to end (a changed file shows new frames atomically, a corrupt file keeps the old sheet); indexed PNG with its embedded palette renders with no `Sprite.palette`.
-- Blocked by: #158, R11, R12, AS3.
+- Scope: the glue systems of "Reload rules" for `Aseprite`, indexed images and `.palette` files: the `wanted` sets, `request`, `take_loaded_guid`, the conversion to render's `SheetData`, `PaletteData` and `TextureAttachment` (a `Linear` atlas for `role = Normal`), `asset_failed` events with `reload`. Matches on `Payload` use a `_` arm.
+- Acceptance: a headless facade test imports a built `.aseprite`, plays a tag and compares a golden; the reload tests of the plan end to end (a changed file shows new frames atomically, a corrupt file keeps the old sheet); indexed PNG with its embedded palette renders with no `Sprite.palette` (golden `palette_embedded`).
+- Blocked by: #158, R17, AS4, AM-SP4.
 
-**FG2. `feat(exitium): WGSL material glue`** (about 300 lines)
+**FG2. `feat(exitium): WGSL material glue`** (about 300 lines with tests)
 ```
 ## Footprint
 - Edits: none
@@ -852,9 +952,9 @@ Facade glue (`area:facade`; each `Edits: none`, `Hotspots: crates/exitium/`, so 
 ```
 - Scope: the shader glue (`.wgsl` among the `Text` payloads by extension, `take_loaded_guid`, `MaterialStore::insert`, `AssetFailed { reload: true }` with the naga message), `Sprite.material` resolution.
 - Acceptance: a headless facade test loads a shader, hot reloads it (golden changes), then a bad reload (golden unchanged, the error in `MaterialStatus`); a `.ui` payload is not taken.
-- Blocked by: #158, R11, AS3, FG1.
+- Blocked by: #158, R17, AS4, FG1.
 
-**FG3. `feat(exitium): LightingPlugin, the follow ordering and the re-exports`** (about 300 lines)
+**FG3. `feat(exitium): LightingPlugin, the follow ordering and the re-exports`** (about 300 lines with tests)
 ```
 ## Footprint
 - Edits: none
@@ -864,6 +964,6 @@ Facade glue (`area:facade`; each `Edits: none`, `Hotspots: crates/exitium/`, so 
 ```
 - Scope: `exitium::LightingPlugin`, `camera_follow` ordered after physics' interpolation write, the re-exports of the new render and assets types (`exitium::render::{CameraMode, PixelArt, ...}`), `DefaultPlugins` unchanged (lighting is opt in), the facade parity test's list of new reflected types.
 - Acceptance: the facade parity test passes with the new surface; a facade test builds a lit, pixel-art, isometric scene through generic component commands and screenshots it; `cargo xtask ci all` passes.
-- Blocked by: #158, R14, FG2.
+- Blocked by: #158, R17, FG2.
 
-After this spec merges, the architect lifts `needs-spec` from the dependent issues (the Stage 4 render and assets lane issues once filed, and #158's dependency list), files the amendments listed under "Recorded for other specs", and files the issues above.
+After this spec merges, the architect lifts `needs-spec` from the dependent issues (the Stage 4 render and assets lane issues once filed, and #158's dependency list), files the amendments listed under "Recorded for other specs" (AM-SP4 first, because AS2 and AS3 wait for it), and files the issues above.

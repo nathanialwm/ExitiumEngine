@@ -2,7 +2,7 @@
 
 - Issue: #129
 - Crates: none. This is a roadmap spec: it governs no crate and edits no code. It sequences work across every engine crate, `exitium_command`, `exitium_editor`, `exitium_mcp`, `exitium_cli`, the `exitium` facade and the `examples/` games.
-- Status: draft. Supersedes [jam-mvp.md](jam-mvp.md) (#112). Owner-approved (2026-11-24): the contract below, and the owner decisions made in review of PR #130 (web threads, release workflows, the Luau fallback, the Steamworks SDK, the PR counts and budgets, the facade chain). The lane layouts are the architect's and the cross-spec rules C1 to C9 are orchestrator rulings, both reviewed in that PR. Anything still labelled **proposed** is a detail left to a named spec.
+- Status: draft. Supersedes [jam-mvp.md](jam-mvp.md) (#112). Owner-approved (2026-11-24): the contract below, and the owner decisions made in review of PR #130 (web threads, release workflows, the Luau fallback, the Steamworks SDK, the PR counts and budgets, the facade chain). The lane layouts are the architect's and the cross-spec rules C1 to C9 are orchestrator rulings, both reviewed in that PR. Anything still labelled **proposed** is a detail left to a named spec. Amended for the SP10 decisions (owner, 2026-11-25; issue #204): E1 stands and is added by edge PR EP1, the Stage 2 lanes and chain length, and the PR counts.
 
 ## Goal
 
@@ -23,7 +23,7 @@ The plan has eight stages. Each stage has a lane layout (which crates are edited
 | 6 | Platform and online | A sample game syncs saves to the backend, posts leaderboards, has offline gains validated by the server, runs on Steam and plays networked. |
 | 7 | Rehearsal games in `examples/` | Six games exported to Windows and web, covering every game type and the online path. **This is the full MVP.** |
 
-Size (accepted by the owner, 2026-11-24): about 450 PRs, about 200 of them on the critical path (198 summed in "Performance"), which is 17 to 29 days of factory time at 2 to 3.5 hours per serial PR. These are estimates (plus or minus 30%), not commitments. See "Performance" for what they assume. The Jam plan was about 80 PRs and 4 to 7 days.
+Size (accepted by the owner, 2026-11-24, as about 450 PRs and about 200 on the critical path; the SP10 scope decisions of 2026-11-25 grew Stage 2 by 16 PRs and 10 serial PRs, so the sums are now 465 and 208): about 465 PRs, about 200 of them on the critical path (208 summed in "Performance"), which is 17 to 30 days of factory time at 2 to 3.5 hours per serial PR. These are estimates (plus or minus 30%), not commitments. See "Performance" for what they assume. The Jam plan was about 80 PRs and 4 to 7 days.
 
 ## Non-goals
 
@@ -91,14 +91,14 @@ Jam's C1 to C6 are restated here so one file is complete. Other specs cite them 
 - **C1 (amended). No edges between leaf crates, except a closed list.**
   - *Foundation crates:* `exitium_core`, `exitium_profiler`, `exitium_tasks`, `exitium_reflect` (with its derive), `exitium_ecs` (with its derive), `exitium_serial`, `exitium_app`, `exitium_command`. Anything may depend on them, within the graph below.
   - *Leaf crates:* `exitium_platform`, `exitium_render`, `exitium_physics`, `exitium_audio`, `exitium_assets`, `exitium_ui`, `exitium_scene`, `exitium_data`, `exitium_script`, `exitium_tilemap`, `exitium_sim`, `exitium_save`, `exitium_steam`, `exitium_net`. No edge between any two leaf crates, in either direction, normal or dev, except the four below.
-  - *Allowed leaf edges (the whole list):* **E1** `exitium_scene -> exitium_data` (**proposed**: prefab variants and data-asset variants share one "base plus overrides" engine; SP10 may remove it by placing that engine in a foundation crate). **E2** `exitium_steam -> exitium_save` (Steam cloud implements the cloud provider trait). **E3** `exitium_backend -> exitium_sim` and `exitium_backend -> exitium_save` (server-side offline validation, save verification). **E4** `exitium_server -> exitium_net` (the server is a layer on net).
+  - *Allowed leaf edges (the whole list):* **E1** `exitium_scene -> exitium_data` (**decided: stands**, owner, 2026-11-25: prefab variants and data-asset variants share one "base plus overrides" engine, the module `exitium_data::overlay`, so no foundation crate holds it. Intake 2 does **not** add the edge: edge PR EP1 adds it after the data lane and SC5, see C5). **E2** `exitium_steam -> exitium_save` (Steam cloud implements the cloud provider trait). **E3** `exitium_backend -> exitium_sim` and `exitium_backend -> exitium_save` (server-side offline validation, save verification). **E4** `exitium_server -> exitium_net` (the server is a layer on net).
   - Cross-crate glue lives in the facade `crates/exitium/` (UI draw data and physics debug draw into the renderer, tilemap into render and physics, scripts and data into the asset server, `DefaultPlugins`). The facade is a hotspot, so its issues list `crates/exitium/` under `Hotspots`, never under `Edits`.
   - **Commands register through `exitium_command`.** Every crate with commands (`exitium_tilemap`, `exitium_physics`, `exitium_ui`, `exitium_sim`, `exitium_save`, `exitium_net`, `exitium_steam`, `exitium_server` and the backend client) gets an `exitium_command` edge under its `plugin` feature. That is a leaf-to-foundation edge, so C1 allows it, and the editor needs no edge to see these commands: it reads the registry at run time (C4). Intake 3 adds the edges for Stages 4 to 6. `exitium_command` is frozen after Stage 3: a later change is filed narrowly and runs alone at a lane boundary, like `exitium_core`.
   - **Reason for the amendment:** Jam's list had seven crates. The full MVP has fourteen leaf crates, and the four edges above are the only ones that avoid duplicating real code (a second override engine, a second save verifier, a second sim for validation). Every other pairing still goes through the facade.
 - **C2 (kept). The `editor` feature lives in the facade.** `exitium/editor` enables `exitium_editor`.
 - **C3 (kept, extended).** `exitium_editor` may depend on any runtime crate and on `exitium_command`, but gains an edge only when a stage needs it. Intake 2 gives it `command`, `scene`, `assets`, `render`, `platform`, `serial` and `app`. Intake 3 adds `exitium_tilemap` (Stage 4) and the frozen crates `exitium_data` and `exitium_profiler` (used in Stage 5; an edge to a frozen crate costs no parallelism). The edge to `exitium_ui` is **not** in an intake: an edge PR adds it in Stage 5, after the UI lane (see C5), so the UI lane can overlap Stage 4. **SP8 overrides** the line in editor-mcp-mvp.md's wiring section that says the editor has no edge to `exitium_physics`, `exitium_ui` or `exitium_audio`: it is replaced by the list above. Physics and audio stay edge-free: physics debug draw reaches the viewport through the facade glue and reflected resources, and SP7 and SP8 may add an edge PR if they decide otherwise. `exitium_mcp` depends only on `exitium_command`: never on the editor, the facade or a plugin crate, and no dev-dependency on them. The live-control server lives in `exitium_editor`. **Where tests live.** A test that needs only crates the editor depends on lives in `exitium_editor`'s tests and drives the `exitium_mcp` binary as a subprocess: the Stage 3 headless end-to-end test, and the Stage 3 parity test over those crates' commands. A test that needs any other crate is a **facade test**, because the facade depends on every runtime crate: the scripted-scene test needs `exitium_script`, and the parity test beyond Stage 3 needs sim, save, net, steam, server, backend, ui, physics and audio. A facade test also starts the `exitium_mcp` binary as a subprocess, so the facade gains no edge to `exitium_mcp`. Parity grows in the facade-hosted test, as part of each stage's glue PRs.
 - **C4 (kept, extended). Reflected surface.** Each per-crate spec lists the reflected surface it exposes (components, resources, commands). The editor panels, the MCP tools **and the Luau bindings** are built generically from that surface. No crate hand-writes a tool, a panel or a binding.
-- **C5 (kept). Intake rule.** The intake PRs add the union of the "wiring" sections of the merged specs, plus their crates.io dependencies. This file names the edges known today and is not the complete list. An edge that breaks C1 or C3 is a spec error, not intake input. **Edge PRs.** An edge that would stop two live lanes running together (R3) is not put in an intake. It is added by an *edge PR*: one crate, `Hotspots: Cargo.toml, Cargo.lock`, `Blocked by` the lane it would conflict with. An edge PR is an ordinary issue under R1 to R4 (lane issues touch no hotspot, so it can run beside lanes it does not conflict with). This plan has one: `exitium_editor -> exitium_ui` in Stage 5.
+- **C5 (kept). Intake rule.** The intake PRs add the union of the "wiring" sections of the merged specs, plus their crates.io dependencies. This file names the edges known today and is not the complete list. An edge that breaks C1 or C3 is a spec error, not intake input. **Edge PRs.** An edge that would stop two live lanes running together (R3) is not put in an intake. It is added by an *edge PR*: one crate, `Hotspots: Cargo.toml, Cargo.lock`, `Blocked by` the lane it would conflict with. An edge PR is an ordinary issue under R1 to R4 (lane issues touch no hotspot, so it can run beside lanes it does not conflict with). This plan has two: **EP1**, `exitium_scene -> exitium_data` (E1) in Stage 2, `Blocked by` the last data issue (DA9) and the last scene lane issue (SC5), so SC1 to SC5 run beside the whole data lane; and `exitium_editor -> exitium_ui` in Stage 5.
 - **C6 (amended). Intake blocks the stage.** There are **three** intakes, not two (see "Intake PRs"). Every Stage 1 lane issue is `Blocked by` intake 1, every Stage 2 and 3 lane issue by intake 2, and every Stage 4 to 7 lane issue by intake 3. The edge PR is not an intake and does not drain the factory. **Reason:** a fourth boundary would drain the factory once more for little gain, since every spec is merged long before the stage that needs it.
 - **C7 (new). ECS and serial are siblings.** `exitium_serial` has no edge to `exitium_ecs`, and `exitium_ecs` has none to `exitium_serial`. **Reason:** such an edge would stop the two longest Stage 1 lanes running side by side (R3). Consequences: issue #61 (ECS world snapshot) cannot live in `exitium_serial`, so it splits. Its **text half** is already the scene spec's (SC2 to SC4 in `exitium_scene`, Stage 2, through `TextRefs`; see serial-text-format.md, "Downstream issue adjustments") and needs no new work. Its **binary half** moves to `exitium_save`, which depends on ecs, reflect and serial. `exitium_save` has no edge to `exitium_scene` (C1), so it cannot reuse the scene text path. #67 (the 1M-entity round trip) therefore becomes a **facade test and bench** in Stage 5: the facade depends on ecs, tasks, profiler, serial, scene and save, so one test can run the text path through scene, the binary path through save, the parallel executor and the frame stats together. It holds the facade hotspot and runs alone.
 - **C8 (new). New crates are created at an intake.** A new crate (`exitium_ecs_derive`, `exitium_command`, the example crates) is a Cargo workspace member and a `Cargo.lock` entry, so it is hotspot work. The intake that wires it creates it, with its `CLAUDE.md`, its `ENGINE_CRATES` or `NOT_DERIVE_USERS` entry in `exitium_reflect_derive` (the `crate_paths.rs` drift test fails otherwise) and its `NATIVE_ONLY` or `FEATURE_CHECKS` entry in `xtask`. Intakes therefore list `crates/exitium_reflect_derive/` under `Edits`.
@@ -126,8 +126,8 @@ platform, render, audio  -> core | plugin: ecs, app, reflect | dev: serial (rend
 physics, tilemap         -> core | plugin: ecs, app, reflect, command
 ui                       -> core, taffy | plugin: ecs, app, reflect, command | dev: serial
 assets                   -> core | manifest: reflect, serial | plugin: ecs, app
-data                     -> core, reflect, serial        (SP10: no `app` edge if it can be avoided)
-scene                    -> core, ecs, reflect, serial, data      (E1)
+data                     -> core, ecs, reflect, serial   (SP10: `ecs` only so `DataStore` is a `Resource`; no `app`, `command` or `assets` edge)
+scene                    -> core, ecs, reflect, serial, data      (`data` is E1, added by edge PR EP1, not by intake 2)
 script                   -> core, ecs, reflect, app, command
 sim, save                -> core, ecs, reflect, serial | plugin: app, command
 net                      -> core, ecs, reflect, serial, app | plugin: command
@@ -262,7 +262,7 @@ There are three. Each runs alone at a stage boundary, holds the hotspots `Cargo.
 | Intake | Span | Adds (known today; the union of the merged specs' wiring is authoritative, C5) | Blocked by |
 |---|---|---|---|
 | 1 | Stage 1 | Crates.io dependencies of Stage 1: `wgpu`, `winit`, `taffy`, `rapier2d`, `kira`, `png`, `hound`, `lewton`, `ttf-parser`, `glyphon`, `bytemuck`, `web-time`, `gilrs`, the file-watch choice, `tracy-client`, and the compression and zero-copy crates that #24 names for the binary container. The `deny.toml` entry for `triple_buffer` (its ADR is AD1, a separate PR). The new crate `exitium_ecs_derive` (C8). The edges in the Stage 1 graph, **`exitium_ecs -> exitium_tasks`** and `exitium_ecs -> exitium_profiler` among them. The `profiling`, `tracy` and allocator features of `exitium_profiler`. | #24, SP2 to SP7, SP12, AD1, and the Jam-era Stage 1 specs (all merged) |
-| 2 | Stages 2 and 3 | Dependencies of Stages 2 and 3 (egui family, rmcp, tokio, serde, `mlua` per AD2, the wasm-bindgen additions, zip). The new crate `exitium_command` (C8). `exitium_mcp` in `NATIVE_ONLY`. The plugin-feature edges, `scene -> data` (E1), the script, command, editor and mcp edges, and the facade edges. | Intake 1, every Stage 1 lane issue, #110, SP1, AD2, SP8 to SP11 |
+| 2 | Stages 2 and 3 | Dependencies of Stages 2 and 3 (egui family, rmcp, tokio, serde, `mlua` per AD2, the wasm-bindgen additions, zip). The new crate `exitium_command` (C8). `exitium_mcp` in `NATIVE_ONLY`. The plugin-feature edges, `data -> ecs` (and `exitium_data` in `ENGINE_CRATES` of `exitium_reflect_derive`), the script, command, editor and mcp edges, and the facade edges. **Not** `scene -> data` (E1): edge PR EP1 adds it later (C5). | Intake 1, every Stage 1 lane issue, #110, SP1, AD2, SP8 to SP11, #204 |
 | 3 | Stages 4 to 7 | Dependencies of Stages 4 to 7 (an Aseprite parser, compression, authenticated encryption, Steam bindings, a net transport, the server and backend stack). The edges for `tilemap`, `sim`, `save`, `steam`, `net`, `server` and `backend`, including their `exitium_command` edges (C1), and `exitium_editor -> exitium_tilemap, exitium_data, exitium_profiler` (C3; the `exitium_ui` edge is a separate edge PR, C5). The six example crates and the `examples/*` workspace members (C8). Any `NATIVE_ONLY` or `FEATURE_CHECKS` entries. The `deny.toml` entries for exceptions whose ADR is already on `main` (the intake holds no `docs/decisions/`, C9). | Intake 2, every Stage 2 and 3 lane issue, SP13 to SP18, and the ADR PR of each exception it records |
 
 ### Stage 0: specs, ADRs and the R5 spike
@@ -366,34 +366,47 @@ Critical path: intake 1 (1), reflect group (7), ECS (28), #65 (1): about 37 seri
 
 ### Stage 2: runtime integration
 
-**Work.** First intake 2, then the spine and the data lane side by side, then a fan-out, then scene, then the facade:
+**Work.** First intake 2, then the spine, the data lane and the scene lane side by side, then a fan-out, then the edge PR and the prefab lane, then the facade:
 
 1. **Intake 2** (see the table above).
 2. **Spine: `exitium_app`** (A1 to A4: `App`, `Plugin`, schedules, `Time`, `Transform2d` with propagation, benches).
-3. **Data lane: `exitium_data`** (about 6 PRs): data assets with prototype and variant inheritance, the registry, reflection, text round trip. SP10 keeps the crate free of an `exitium_app` edge if it can, so this lane does not wait for the spine.
-4. **Fan-out: one plugin per crate** in `exitium_platform` (3: platform plugin, windowed runner, gamepad), `exitium_render` (4), `exitium_physics` (7: P8 to P14), `exitium_audio` (1), `exitium_assets` (4: manifest, plugin, edit API, hot reload) and `exitium_ui` (3: U11, U12, UA1). Command surfaces (P15, P16, U13 and the attributes) wait for Stage 3.
-5. **Scene lane: `exitium_scene`** (about 8: SC1 to SC5 and three prefab-variant PRs), after the data lane (E1).
-6. **Facade** (about 17, one serial chain): window and UI glue, asset feeding, scene loading, render, physics and data glue, gamepad glue, hot-reload glue, `DefaultPlugins`, the re-exports and the sample game.
+3. **Data lane: `exitium_data`** (9 PRs, DA1 to DA9): data assets with prototype and variant inheritance, element ops on keyed lists and maps, the override engine `exitium_data::overlay`, the store, hot reload and the play snapshot. The crate depends on core, ecs, reflect and serial and has no `exitium_app`, `exitium_command` or `exitium_assets` edge, so this lane does not wait for the spine.
+4. **Fan-out: one plugin per crate** in `exitium_platform` (3: platform plugin, windowed runner, gamepad), `exitium_render` (4), `exitium_physics` (7: P8 to P14), `exitium_audio` (1), `exitium_assets` (5: manifest, plugin, edit API, hot reload, then AK1, which adds the kinds `Data` and `Prefab` and extends `find_references` and the `asset_remove` guard; R1 puts it after AP4) and `exitium_ui` (3: U11, U12, UA1). Command surfaces (P15, P16, U13 and the attributes) wait for Stage 3.
+5. **Scene lane: `exitium_scene`** (19). SC1 to SC5 run **beside the data lane**. Then **edge PR EP1** (`exitium_scene -> exitium_data`, E1; `Blocked by` DA9 and SC5). Then the 13 prefab PRs SV1a to SV4b (prefab files and variants, nested prefabs, instance patches in scenes, the write rules, refresh), `Blocked by` EP1.
+6. **Facade** (about 18, one serial chain; FD1 and FD2 replace the single data glue slot of the earlier count of 17): window and UI glue, asset feeding, scene loading, render, physics, data glue (FD1), prefab glue (FD2), gamepad glue, hot-reload glue, `DefaultPlugins`, the re-exports and the sample game.
 
 **Known graph after intake 2** (new edges only):
 
 ```
-app -> core, ecs, reflect                     data -> core, reflect, serial
+app -> core, ecs, reflect                     data -> core, ecs, reflect, serial
 platform, render, physics, audio, assets, ui -> core, ecs, app, reflect (plugin features)
-scene -> core, ecs, reflect, serial, data     command -> core, ecs, reflect, serial
+scene -> core, ecs, reflect, serial           command -> core, ecs, reflect, serial
 script -> core, ecs, reflect, app, command    physics, ui -> command (plugin features)
 editor -> command, scene, assets, render, platform, serial, app     mcp -> command
 exitium (facade) -> every runtime crate, command, editor (optional)
 ```
 
+`scene -> data` (E1) is **not** in this graph: edge PR EP1 adds it after DA9 and SC5.
+
+**Stage 2 lanes added or changed by SP10** (26 issues, in `data-assets-prefabs.md` "Implementation issues"):
+
+| Lane | Issues | PRs | Order |
+|---|---|---|---|
+| Data (`exitium_data`) | DA1 to DA9 | 9 | Serial, beside the spine and scene SC1 to SC5. |
+| Scene (`exitium_scene`) | SC1 to SC5 (SP4's) | 5 | Beside the data lane. |
+| Edge PR | EP1 | 1 | After DA9 and SC5. Runs alone (`Cargo.toml`, `Cargo.lock`). |
+| Prefab (`exitium_scene`) | SV1a to SV4b | 13 | Serial, after EP1. |
+| Assets (`exitium_assets`) | AK1 | 1 | After AP4 (R1), beside the data and prefab lanes. |
+| Facade (`crates/exitium/`) | FD1, FD2 | 2 | Serial, in the facade chain: FD1 after AK1, DA9, AP4, FA1, F3 and FA4; FD2 after SV4b, FD1, FA3, F3 and FA4. |
+
 **Why it passes.**
 - Intake 2 runs alone at the Stage 1 to Stage 2 boundary. It holds `Cargo.toml`, `Cargo.lock`, `deny.toml`, `xtask/` and `crates/exitium/`. All Stage 1 lane issues have merged by then.
 - **Spine.** Every plugin crate depends on `exitium_app`, so R3 forbids any of them beside a spine issue. The spine is a serial chain in one crate (R1).
-- **Data and scene.** Data depends on core, reflect and serial, all frozen, and has no edge to `app` or to the fan-out crates, so it runs beside the spine (R1, R3). Scene depends on data (E1), so scene waits for the data lane (R3, R4). Scene has no edge to the fan-out crates (C1), so it overlaps them.
+- **Data and scene.** Data depends on core, ecs, reflect and serial, all frozen, and has no edge to `app` or to the fan-out crates, so it runs beside the spine (R1, R3). Intake 2 does not add E1, so scene and data are independent crates and SC1 to SC5 run beside DA1 to DA9 (R3). EP1 adds the edge after both lanes are done, and the prefab lane follows it (R3, R4); that wait is the price of keeping the override engine out of a foundation crate (`data-assets-prefabs.md`, "Edge E1"). Scene has no edge to the fan-out crates (C1), so it overlaps them.
 - **Fan-out.** Six lanes, six crate directories (R1). No hotspot, since edges came in intake 2 (R2). Each depends on core, ecs and app, frozen by then, and on none of the others (C1), so all six run together within the cap of 8 (R3). Each needs only the merged spine (R4).
 - **Facade.** `crates/exitium/` is a hotspot and depends on every crate, so each facade issue runs alone, after the fan-out, data and scene (R2, R3). Facade issues list `crates/exitium/` under `Hotspots` and `Edits: none`.
 
-Critical path: intake 2 (1), the data lane (6) then scene (8) as the longer of the two paths, the facade (17): about 32 serial PRs.
+Critical path: intake 2 (1), the data lane (9) beside SC1 to SC5 (5), EP1 (1), the prefab lane (13), the facade (18): **42 serial PRs** (it was 32 before SP10). The owner's scope decisions of 2026-11-25 added element ops (3 data PRs) and nested prefabs with the instance write rules (6 prefab PRs), and E1 costs the edge PR. Moving the engine into `exitium_serial` would remove EP1 and the serial wait (37 PRs); the owner kept E1.
 
 **Exit.** The sample game (`DefaultPlugins`, a scene loaded from a text file, a data asset driving unit stats, a prefab variant, sprites, text, physics, UI, audio, gamepad input) runs on Windows and in Chrome via WebGPU. Editing a texture on disk shows in the running Windows build within the hot-reload budget. The web run uses a documented `wasm-bindgen` recipe stored with the sample.
 
@@ -565,7 +578,7 @@ This is a roadmap, so it adds no tool itself. It fixes when each part of the age
 
 ## Performance
 
-**Every number in this section is accepted by the owner (2026-11-24)**: the PR counts, the elapsed-time estimate and the budgets, including the sim, net and backend budgets. Crate specs own the micro-budgets and may only tighten these. Any hot-path PR ships with a benchmark, and CI fails on a regression over 5% (design rule 4). "Not optimized" (decision 4) means the 2D-breadth budgets are floors to reach, not targets to beat.
+**Every number in this section is accepted by the owner (2026-11-24)**: the PR counts, the elapsed-time estimate and the budgets, including the sim, net and backend budgets. The one change since is Stage 2's PR counts and chain length, which follow the owner's SP10 decisions of 2026-11-25 (#204). Crate specs own the micro-budgets and may only tighten these. Any hot-path PR ships with a benchmark, and CI fails on a regression over 5% (design rule 4). "Not optimized" (decision 4) means the 2D-breadth budgets are floors to reach, not targets to beat.
 
 **Factory budgets (accepted).**
 
@@ -573,9 +586,9 @@ This is a roadmap, so it adds no tool itself. It fixes when each part of the age
 |---|---|
 | PR size | about 600 changed lines or fewer |
 | In flight | at most 8, and only conflict-free (CLAUDE.md) |
-| Total | about 450 PRs (plus or minus 30%) |
-| Critical path | about 200 serial PRs (198 summed below) |
-| Elapsed | 17 to 29 days of factory time |
+| Total | about 465 PRs (plus or minus 30%) |
+| Critical path | about 200 serial PRs (208 summed below) |
+| Elapsed | 17 to 30 days of factory time |
 
 Allocation of PRs (an estimate; the specs' own "Implementation issues" sections replace these counts once filed):
 
@@ -583,13 +596,13 @@ Allocation of PRs (an estimate; the specs' own "Implementation issues" sections 
 |---|---|---|
 | 0 | about 22 | 21 spec and ADR issues, plus this file |
 | 1 | about 112 | intake 1, ECS 28, serial 17, reflect group 7, tasks 5, profiler 4 plus #65, platform 7, render 13, physics 7, audio 3, assets 9, UI 10, xtask 1 |
-| 2 | about 58 | intake 2, spine 4, data 6, scene 8, plugins about 22, facade about 17 |
+| 2 | about 74 | intake 2, spine 4, data 9, scene 5, edge PR EP1 1, prefab 13, plugins about 23 (assets 5 with AK1), facade about 18 |
 | 3 | about 65 | command 12, pre-editor lane 8, editor 13, MCP 4, script 12, CLI 6, surfaces 4, facade 3, tests 3 (2 editor, 1 facade) |
 | 4 | about 48 | intake 3, render v2 14, Aseprite 3, tilemap 10, physics 3, editor 6, facade 6, samples 4, MCP 1 |
 | 5 | about 59 | sim 10, save 11, UI 14 (runs in Stage 4), edge PR 1, editor 12, MCP 3, facade 6 (with #67), samples 2 |
 | 6 | about 47 | Steam 6, net 10, server 6, backend 14, CLI 3, facade 6, workflow drafts 2 (CLI crate) |
 | 7 | about 38 | six games 24, gap fixes about 12, docs 2 |
-| Total | about 450 | |
+| Total | about 465 | |
 
 Critical path, in serial PRs (each stage counted from its own intake or spine):
 
@@ -597,15 +610,15 @@ Critical path, in serial PRs (each stage counted from its own intake or spine):
 |---|---|---|
 | 0 | 2 | SP5, SP12 (the only chain in front of intake 1; the ADR chain AD1, AD2, SP16, SP15, SP17 runs beside Stages 1 to 3) |
 | 1 | 37 | intake 1, reflect group 7, ECS 28, #65 |
-| 2 | 32 | intake 2, data then scene 14, facade 17 |
+| 2 | 42 | intake 2 (1), data 9 beside scene 5, EP1 (1), prefab 13, facade 18 |
 | 3 | 31 | command 12, editor 13, facade hook 3, tests 3 (2 editor, 1 facade; the pre-editor lane runs beside the spine) |
 | 4 | 31 | intake 3, render v2 14, editor 6, facade 6, samples 4 |
 | 5 | 21 | edge PR 1, editor 12, facade 6, samples 2 (UI overlaps Stage 4) |
 | 6 | 22 | net 10, server 6, facade 6 |
 | 7 | 22 | 2 batches of three games x 4 = 8, gap fixes 12, docs 2 (38 without the factory-rule change) |
-| Total | about 198 | |
+| Total | about 208 | |
 
-The 17 to 29 day estimate (about 400 to 690 hours) holds only if one serial PR (implement, test, review, merge) takes 2 to 3.5 hours. If PRs take longer, elapsed time grows with the critical path, not with the PR count. Review rounds, CI queueing and the 5% usage gate are not modelled, so treat the estimate as a floor.
+The 17 to 30 day estimate (about 420 to 730 hours) holds only if one serial PR (implement, test, review, merge) takes 2 to 3.5 hours. If PRs take longer, elapsed time grows with the critical path, not with the PR count. Review rounds, CI queueing and the 5% usage gate are not modelled, so treat the estimate as a floor.
 
 **Runtime exit budgets (accepted ceilings; min-spec 4 cores and 8 GB; Windows and Chrome).** The first block carries over from Jam.
 
@@ -650,7 +663,7 @@ Each stage has one exit check, and the stage is not done until it passes:
 
 - **Stage 0:** each spec and ADR merges after the AI review. The spike's report (SP1) contains the measurements listed above, and AD2 records the route.
 - **Stage 1:** `cargo xtask ci all` green on `main`. Each backend example runs on Windows and its PR records that. The ECS, tasks and format benchmarks show no regression. The golden files for the text and binary formats pass. The min-spec profile runs.
-- **Stage 2:** the sample game runs on Windows for a fixed number of frames, with a render-to-texture screenshot compared to a stored image. It also runs once by hand in Chrome. The PR records both. The facade tests that plugin components and a prefab variant round-trip through a scene, and that a changed texture on disk reloads.
+- **Stage 2:** the sample game runs on Windows for a fixed number of frames, with a render-to-texture screenshot compared to a stored image. It also runs once by hand in Chrome. The PR records both. The facade tests that plugin components, a prefab variant and a prefab that nests another round-trip through a scene, that a variant data asset follows a rewritten base, and that a changed texture on disk reloads.
 - **Stage 3:** two tests in `exitium_editor` start a headless app with the live-control server and the `exitium_mcp` binary as a subprocess: a scene end-to-end test, and the parity test over the commands of the crates the editor depends on. A facade test does the same with the script plugin: it builds a scene with a script through MCP tool calls, saves it, loads it back and compares, and checks parity for the script, physics and ui commands. All run in CI. `cargo build --workspace --target wasm32-unknown-unknown` passes with the script crate as the real VM or as the stub. A `play_start` then `play_stop` round trip restores the scene and the opted-in resources. The two exports run on a clean checkout and the web build runs in Chrome (with Luau if the spike passed, without it if not).
 - **Stage 4:** render goldens for each camera mode, lights, palette swap and integer scaling. The four sample scenes run on Windows and in Chrome. A tilemap built through MCP equals one built in the editor.
 - **Stage 5:** a save written by schema version 1 loads in version 3 through two migrations. Corruption and tamper tests reject bad saves. The 1M-entity round trip (#67, a facade test). The UI and sim benches hold their budgets. Stop restores the extras Stage 5 adds (Data Asset edits, the UI tree, the Luau state, sim and save resources). The facade parity test covers the new commands.
@@ -665,7 +678,7 @@ The owner answered the first questions this file raised (web threads, release wo
 
 1. **Backend client on the web.** `exitium_backend` has a server half (native) and a client half (must build for wasm). SP17 decides one crate with features, or two crates. Two crates add a stub in intake 3.
 2. **Reference GPU.** The lighting budget needs a named reference GPU (min-spec is stated as 4 cores and 8 GB, with no GPU). SP12 proposes one.
-3. **`scene -> data` (E1).** SP10 may remove the edge by putting the override engine in `exitium_reflect` or `exitium_serial`. If it does, the data and scene lanes run side by side and Stage 2 is about 6 PRs shorter.
+3. **`scene -> data` (E1).** Closed. E1 stands (owner, 2026-11-25, on SP10): the override engine lives in `exitium_data::overlay`, and edge PR EP1 adds the edge after DA9 and SC5. See C1, C5 and Stage 2.
 4. **`docs-graph` cadence.** Running it after every merge serializes a lane's next issue. Proposal (carried from Jam): at the end of each lane and at each stage boundary. That is a factory-rule change, so its own PR.
 5. **Windows CI.** The editor, CLI, Steam and server crates are `NATIVE_ONLY`. Confirm CI runs their tests on a Windows runner. Workflow changes are owner-pushed.
 6. **Zstd on wasm.** The `zstd` crate wraps C code and shares R5's toolchain trouble. SP14 chooses between it, a pure-Rust decoder, and LZ4 on the web.
@@ -719,15 +732,15 @@ This roadmap has no code. Its work items are the issues below. Each is PR-sized 
    ```
    Acceptance: every Stage 1 crates.io dependency, including the compression and zero-copy crates #24 names, is in `[workspace.dependencies]` with a one-line comment (licence, wasm, why not std); the `deny.toml` entry for `triple_buffer` is present and AD1 is on `main`; `exitium_ecs_derive` exists (C8); `cargo deny check` passes; `cargo xtask ci all` passes; no edge among leaf crates (C1) and none from `exitium_serial` to `exitium_ecs` (C7); every later Stage 1 issue can be done without editing `Cargo.toml` or `Cargo.lock`.
 
-3. **Intake 2: chore(deps): dependencies and the Stage 2 and 3 crate graph.** Blocked by intake 1, every Stage 1 lane issue, #110, SP1, AD2, SP8 to SP11.
+3. **Intake 2: chore(deps): dependencies and the Stage 2 and 3 crate graph.** Blocked by intake 1, every Stage 1 lane issue, #110, SP1, AD2, SP8 to SP11 and #204 (the SP10 roadmap edit).
    ```
    ## Footprint
    - Edits: crates/exitium_app/, crates/exitium_platform/, crates/exitium_render/, crates/exitium_physics/, crates/exitium_audio/, crates/exitium_assets/, crates/exitium_ui/, crates/exitium_scene/, crates/exitium_data/, crates/exitium_script/, crates/exitium_command/, crates/exitium_editor/, crates/exitium_mcp/, crates/exitium_cli/, crates/exitium_reflect_derive/
    - Governs: none
    - Hotspots: Cargo.toml, Cargo.lock, deny.toml, xtask/src/ci.rs, crates/exitium/
-   - New crate edges: the union of the wiring sections of the merged specs (C5). At least the known edges in "Stage 2", including E1, the facade to every runtime crate and `exitium_command`, and the optional `exitium_editor`
+   - New crate edges: the union of the wiring sections of the merged specs (C5). At least the known edges in "Stage 2" except E1 (kept, added later by EP1), the facade to every runtime crate and `exitium_command`, and the optional `exitium_editor`
    ```
-   Intake 2 holds `crates/exitium/` first. After it merges, each facade issue holds it in turn. Acceptance: creates `exitium_command` and its `CLAUDE.md` (C8); adds `exitium_mcp` to `NATIVE_ONLY`; no leaf edge outside E1 (C1); no edge from `exitium_mcp` to the editor, the facade or a plugin crate, nor from the editor to `exitium_mcp` (C3); no editor edge beyond the Stage 3 list in C3; `cargo xtask ci all` passes.
+   Intake 2 holds `crates/exitium/` first. After it merges, each facade issue holds it in turn. Acceptance: creates `exitium_command` and its `CLAUDE.md` (C8); adds `exitium_mcp` to `NATIVE_ONLY`; adds `data -> ecs` and `exitium_data` to `ENGINE_CRATES`; no leaf edge, and in particular not E1 (C1, C5); no edge from `exitium_mcp` to the editor, the facade or a plugin crate, nor from the editor to `exitium_mcp` (C3); no editor edge beyond the Stage 3 list in C3; `cargo xtask ci all` passes.
 
 4. **Intake 3: chore(deps): dependencies, the Stage 4 to 7 crate graph and the example crates.** Blocked by intake 2, every Stage 2 and 3 lane issue, SP13 to SP18, and the ADR PR of each exception it records (it holds no `docs/decisions/`, C9).
    ```

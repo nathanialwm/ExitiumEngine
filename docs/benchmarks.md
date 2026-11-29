@@ -115,6 +115,12 @@ benchmarks missing at HEAD. At a lower threshold than 5% it
 has no confirm rounds for newly flagged benchmarks, so the first pass decides
 alone.
 
+The `bench-compare` threshold must be a finite number. It refuses `NaN` and
+`inf`: NaN compares false with every change and no finite change exceeds
+infinity, so either would pass every regression. A negative threshold is
+allowed because it only makes the gate stricter: `bench-compare -2` fails every
+benchmark that is not at least 2% faster at HEAD.
+
 ### Why this rule (#82)
 
 The runners share the owner's PC with other CI jobs and agents. Two kinds of

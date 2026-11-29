@@ -59,6 +59,7 @@ Open questions 4 to 12 are not answered; each keeps its recommended default.
 | D19 | **List element identity is a key field**, not an index. The item struct has exactly one field marked `#[reflect(custom(list_key = true))]` (a string, integer, `bool`, `char`, `Guid` or unit-only enum), or the item is itself such a value (an ordered set). Maps are keyed by their map key. A list without a key is replaced whole. | An index breaks when the base inserts an item before it; a content hash breaks on any edit of the item; a synthetic id stored in every element would change every base format. A key field is a real domain field (an item id) that games already have, and it needs no reflect change. |
 | D20 | **Element ops are inline**: a container field's value is `ops([ ... ])` in place of the whole list or map, inside the same sparse group. Four list ops (`insert`, `remove`, `move`, `set`) and three map ops (`put`, `remove`, `set`). | Paths nest naturally (`stats.loot: ops([...])`), there is no second path syntax, and the reader needs no extra envelope member. The reserved members `list_ops` and `ops` of earlier drafts were never written, so dropping them breaks no file. |
 | D21 | **One dependency rule for bases and nesting.** The combined graph of base edges and nesting edges is acyclic (`BaseCycle` for a base-only cycle, `NestedPrefabCycle` for any cycle through a nesting edge), and its longest path, counting each edge once, is at most `max_chain_depth` 8. | One limit, one check, consistent with `BaseGraph`. |
+| D22 | **Content hash (#208, follow-up).** A per-entry FNV-1a 64 hash of the **resolved** value, computed from the canonical `to_binary` bytes (pinned options) and, for a prefab, from its flat nodes; a digest per store over the entries in `Guid` order; lazy and cached per generation. An accident detector, not a security feature. See "Content hashes". | One definition for netcode handshakes, with no second walker, no new dependency and no cost on the load path. |
 
 ### Edge E1: the decision
 
@@ -871,6 +872,129 @@ The glue lives in `exitium` (facade issues FD1 and FD2; they hold the `crates/ex
 
 `DataStore`, `PrefabStore` and `InstanceOrigin` are deliberately not reflected: their contents are reached through the tools below, which read them through the plain functions. The tools are therefore a complete view; nothing the inspector can show is missing from MCP (agent parity).
 
+### Content hashes (netcode handshake; follow-up, not in the MVP chain)
+
+Amendment for issue #208. Two peers of a networked game must hold the same data assets and prefabs, or the simulations drift (a different `ItemDef` value is a desync that no packet shows). Each peer computes a 64-bit **content hash** per entry of the resolved value, folds them into one **digest** per store, and sends the digest in the handshake. On a mismatch the peers exchange the **manifest** (guid and hash per entry), and `compare` names the entries that differ. This spec supplies the hash, the listing and the compare. The wire message, the point in the handshake and the reaction to a mismatch belong to the net spec (SP16). Nothing here is needed by the MVP data and prefab lanes; the follow-up issues CH1 to CH4 start after DA9 and SV4b and are not part of the 42-PR chain.
+
+**What is hashed.** The **resolved** value, which is what systems read through `get`: the same bytes for a prototype, for a variant that resolves to the same value, and for a `flatten`ed copy. Not hashed: the file text and comments, the base chain, overrides, stale entries, warnings, `generation`, `rev`, the dirty flag, the path, and the entry's `Guid` (the guid appears in the manifest, not in the entry hash). Content of other asset kinds (textures, audio, scenes) is outside this spec. A byte-level hash of those files belongs to `exitium_assets` if SP16 wants one.
+
+**Algorithm (decision D22).** FNV-1a 64, written by hand as in reflect-model.md "Schema hash" (basis `0xcbf29ce484222325`, prime `0x100000001b3`, no dependency, `DefaultHasher` never used). Every stream starts with `CONTENT_HASH_VERSION` (`u8`, 1) and a kind byte, so a data hash can never equal a prefab hash of the same bytes. Integers are fixed-width little-endian, a `str` is a `u32` byte length then UTF-8, and every length is a `u32` made with `u32::try_from` (overflow is `ContentHashError::TooLarge`, never a silent cast). No `usize`, pointer, `TypeId`, process-dependent hasher or map iteration order enters a stream, so the result is the same on every OS, architecture and on wasm32.
+
+| Kind byte | Stream (after the version byte and the kind byte) |
+|---|---|
+| 1, data value | The bytes of `exitium_serial::binary::to_binary(resolved, registry, opts)` with **pinned options**: codec 0, `int_arrays: Raw`, `refs: None`. |
+| 2, prefab | `u32` node count, then per node of the flat resolved list in pre-order: `str id`, `u32` parent index (`u32::MAX` for the root), `u32` component count, then per component (already sorted by type name) its `u64` kind-3 hash. |
+| 3, prefab component | The same `to_binary` bytes as kind 1, for one component value. |
+| 4 and 5, data and prefab digest | `u32` ready count, `u32` unready count, then for each entry in state `Ready`, ascending by `Guid`: the `u128` guid then the `u64` entry hash. |
+
+The binary format is the right input because it is **canonical** (serial-binary-format.md "Canonical form": one byte string per value, map keys in canonical order whatever the Rust container, every float bit pattern stored exactly, no `ReflectTextForm` involved), so the hash is stable over the deterministic listing of "Determinism" and no second reflection walker has to be written and kept in step (design rule 2). Two consequences are intended. The container embeds the schema stream of the value's types, so peers built with different Rust types differ even when their text is equal. And `leaf_eq` agrees with the hash: values that are equal under `leaf_eq` have equal bytes, and `0.0` against `-0.0` or two NaN payloads differ in both. A prefab hash covers the **flat** nodes, so a change inside a nested prefab or a base prefab changes the container's hash. The `nested` list, `chain` and `generation` are not hashed: they do not change the components a spawn produces (`PrefabNested` is derived, not saved). A placeholder `Entity` inside a component is hashed by its bits (`index = node index`), which are deterministic by the spawner rule above.
+
+```rust
+// exitium_data::hash (the prefab side uses the same module through E1; no second FNV in exitium_scene)
+pub const CONTENT_HASH_VERSION: u8 = 1;
+#[derive(Reflect, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContentHash(pub u64);                                   // Display: 16 lowercase hex digits
+pub struct ContentHasher { /* FNV state */ }                       // new(kind), write_u8/u32/u64/u128, write_str, write_bytes, finish
+
+#[derive(Reflect, Clone, PartialEq)]
+pub struct ContentEntry { pub guid: Guid, pub state: ContentState, pub hash: Option<ContentHash> }   // hash is Some when `get` is Some
+#[derive(Reflect, Clone, Copy, PartialEq, Eq)]
+pub enum ContentState { Ready, Waiting, Failed }                   // Failed with a last good value still has a hash, for diagnosis
+#[derive(Reflect, Clone, Copy, PartialEq, Eq)]
+pub struct ContentDigest { pub ready: u32, pub unready: u32, pub hash: ContentHash }
+#[derive(Reflect, Clone, PartialEq)]
+pub struct ContentManifest { pub entries: Vec<ContentEntry> /* sorted by Guid */, pub digest: ContentDigest }
+
+#[derive(Reflect, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ContentMismatch { OnlyLocal(Guid), OnlyRemote(Guid), Different { guid: Guid, local: ContentHash, remote: ContentHash }, Unready { guid: Guid } }
+pub fn compare(local: &ContentManifest, remote: &ContentManifest) -> Vec<ContentMismatch>;   // sorted by Guid; empty means the digests match
+
+impl DataStore {
+    pub fn content_hash(&self, guid: Guid, registry: &TypeRegistry) -> Result<ContentHash, ContentHashError>;
+    pub fn content_manifest(&self, registry: &TypeRegistry) -> Result<ContentManifest, ContentHashError>;
+    /// Computes up to `max` hashes that are not cached yet and returns how many are still missing, so a caller can spread a cold start over frames.
+    pub fn warm_content_hashes(&self, registry: &TypeRegistry, max: usize) -> usize;
+}
+impl PrefabStore { /* the same three functions */ }
+impl ResolvedPrefab { pub fn content_hash(&self, registry: &TypeRegistry) -> Result<ContentHash, ContentHashError>; }
+
+#[non_exhaustive]
+pub enum ContentHashError { NoValue(Guid) /* Waiting, or Failed with no earlier good value */, Encode { type_name: String, message: String }, TooLarge }
+```
+
+`ContentHashError::Encode` carries the failing type's name and the binary writer's message (for example a component type that is not registered). A digest counts only `Ready` entries; `unready` counts every other entry, and both counts are inside the digest stream, so equal digests mean equal ready sets **and** equal unready counts. A handshake should refuse a peer whose `unready` is not 0 (the net spec's call); `compare` reports such entries as `Unready`.
+
+**Caching.** Hashing is lazy, never part of `load_text`, so no load or resolve budget changes. A `DataStore` entry holds a `OnceLock<ContentHash>`, cleared at the one place that bumps `generation` (so an edit, an undo, a reload and a dependent re-resolve all invalidate it, and an unchanged value keeps it). A `ResolvedPrefab` holds the same cell; it is immutable and replaced as a whole on a change, so a new `Arc` starts empty and nothing needs clearing. The cell adds 16 bytes to a `DataStore` entry, so the memory bound of "Performance" becomes 216 bytes. An error is never cached.
+
+**Threading.** `content_hash`, `content_manifest` and `warm_content_hashes` take `&self`, so any number of systems may call them through `Res` in parallel. Two threads that race on one entry both compute the same value and `OnceLock::get_or_init` keeps one. A `TypeRegistry` read guard is held by the caller (reflect-model.md, threading); no function here takes a second guard. No `unsafe`; no new dependency (the encoder is `exitium_serial`, which `exitium_data` already has, and `exitium_scene` already has it too).
+
+**Cost.** Budgets follow the Performance rules (initial targets, the first benchmark PR may tighten, a loosening needs an amendment):
+
+| Benchmark ID | Budget |
+|---|---|
+| `exitium_data/hash/content_hash/2kb` (cold; a 2 KB text value, about 700 bytes binary) | at most 15 µs |
+| `exitium_data/hash/content_hash_cached/10000` (call over 10,000 entries) | at most 70 ns per call (`get`'s 60 ns plus one cell read) |
+| `exitium_data/hash/manifest/10000_cached` (sort, lookup, digest) | at most 3 ms |
+| `exitium_data/hash/manifest/1000_cold_2kb` | at most 18 ms |
+| `exitium_scene/hash/content_hash/20_nodes_60_components` (cold) | at most 250 µs |
+| `exitium_scene/hash/content_hash/nested_3_levels_100_nodes` (cold, about 300 components) | at most 1.2 ms |
+| `exitium_scene/hash/content_hash_cached/1000_prefabs` | at most 20 ns per call |
+| `exitium_scene/hash/manifest/1000_cached` | at most 0.5 ms |
+
+**Basis of the prefab budget.** One component costs a `to_binary` call, whose fixed part (64-byte header, schema section, header CRC) dominates for a small component: about 3 µs, of which about 1 µs is FNV over roughly 300 bytes at 0.3 GB/s or better. 60 components give 180 µs and the node stream adds about 5 µs. If CH2 measures a fixed cost above 4 µs, it may amend these two prefab numbers in the same PR, once, as for the spawn budget (the basis was unknown when this was written). A cold manifest is a **load-time** cost (1,000 values of 2 KB take about 18 ms), so the handshake path must not compute it inside a frame budget: the glue calls `warm_content_hashes` with a per-frame cap after a load or reload, and the handshake reads the cached values. A game that never connects pays nothing.
+
+**What the hash is not.** It is an **accident detector** (version skew, a stale file, a different mod, a changed Rust type), not a security feature: a malicious client can send any hash it likes, so a server never trusts a client's hash for anything but diagnostics, and its own authority comes from holding its own content. At 64 bits an accidental collision between two different values has probability about 2^-64; the chance that any entry of a 10,000-entry manifest differs between two peers and still matches is below 10^-15. A cryptographic hash would need a dependency and an ADR, and would be `CONTENT_HASH_VERSION` 2 (open question 13).
+
+**Stability contract.** Golden vectors (a small data value, a prefab with a nested record, one digest) are checked in with CH1 and CH2. Changing one is a breaking change: it needs a new `CONTENT_HASH_VERSION` and a PR whose Risk section says so, as for the schema hash. The pinned `to_binary` options are part of the contract; a change to `BINARY_FORMAT_VERSION` changes every hash, so the handshake must carry both versions and compare them before the digests (the net spec's job; a mismatch is "different builds", not "different content").
+
+**MCP and editor surface (agent parity).** No existing tool changes shape except two added result fields. One query is new.
+
+| Plain Rust function | Tool | Kind |
+|---|---|---|
+| `DataStore::content_hash` | `data_get` gains `content_hash` (hex string, absent while `Waiting` or `Failed` with no value) | Query |
+| `PrefabStore::content_hash` | `prefab_get` gains `content_hash` | Query |
+| `exitium::content::manifest` (facade, below), `compare` | `content_manifest` with an optional `remote` argument (a manifest pair produced by the other peer) | Query. Returns both manifests and digests; with `remote` it also returns the `ContentMismatch` list, so an agent can find out why two peers disagree. |
+
+That makes **24 tools** (12 data, 11 prefab, 1 content) for #206 to total against the roughly 90-tool budget. The Data Asset and Prefab panels show the hash in their info row with a copy button; this is a field in the existing views, not a new panel.
+
+**Facade.** `exitium::content` holds `ContentSummary { data: ContentManifest, prefabs: ContentManifest }` (derives `Reflect`), `manifest(&DataStore, &PrefabStore, &TypeRegistry) -> Result<ContentSummary, ContentHashError>` and `compare_summaries`. `exitium::data` re-exports `ContentHash`, `ContentManifest`, `ContentEntry`, `ContentState`, `ContentDigest`, `ContentMismatch`, `ContentHashError`, `CONTENT_HASH_VERSION` and `compare`; `exitium::scene` re-exports `ContentHash` and `ContentHashError` for the `ResolvedPrefab` signature. These names are reached only by this follow-up, so FD1 and FD2 keep the list above.
+
+**Tests.**
+
+- **Stability.** The golden vectors; the hash of one value is equal across two runs, across a shuffled `HashMap` insertion order, and on Windows, Linux and wasm32 in CI (byte-vector tests); a one-bit float change, `0.0` against `-0.0`, a different list order, a different map value and a different field type each change the hash; a value equal under `leaf_eq` has an equal hash (property test over the generated values of the overlay tests).
+- **Resolved, not authored.** A variant that resolves to a prototype's value has the prototype's hash; `flatten` keeps the hash; changing the base chain, adding a stale entry, a warning, a comment or reordering the file does not change it; an edit changes it and the undo restores it; a reload with the same value keeps the cached cell and one with a new value clears it.
+- **Prefabs.** A change inside a nested prefab, in a base prefab, in one component field, a reparent in the flat list or a node id changes the container's hash; a `generation` bump with equal content does not; two instances of one `Arc` share one cell; a failed reload keeps the last good hash.
+- **Manifest and compare.** Entries are sorted by `Guid`; an entry in `Waiting` or `Failed` without a value has no hash, counts in `unready` and is absent from the digest's entry stream; `compare` returns `OnlyLocal`, `OnlyRemote`, `Different` and `Unready` for each case and an empty list for equal manifests; digests of equal manifests are equal, and adding or removing any entry changes it.
+- **Errors and threads.** An unregistered component type is `Encode` and is not cached; a node count over `u32::MAX` is `TooLarge` (a test with the limit lowered); 8 threads racing on one cold entry get one value; `warm_content_hashes(max)` computes at most `max` and returns the number left.
+
+**Follow-up issues** (outside the 26 above and outside the MVP chain; the architect files them `status:needs-approval` when SP16 asks for them, each `Blocked by` the issues named, and each updates its crate's `CLAUDE.md`).
+
+**CH1. `feat(data): content hash, manifest and compare for data assets`** (about 450 lines). Blocked by DA9.
+- Footprint: Edits `crates/exitium_data/`; Governs none; Hotspots none; New crate edges none.
+- Adds `hash.rs` (`ContentHasher`, `ContentHash`, the manifest types, `compare`, `ContentHashError`), the `DataStore` functions and the `OnceLock` cell cleared where `generation` bumps, the registered reflected types, the `exitium_data/hash/*` benchmarks and the golden vectors.
+- Acceptance criteria:
+  - [ ] The "Stability", "Resolved, not authored", "Manifest and compare" and "Errors and threads" tests for data; the data benchmarks meet their budgets; the hasher matches the published FNV-1a 64 test vectors.
+  - [ ] No `unsafe`; no new dependency; wasm32 build passes.
+
+**CH2. `feat(scene): content hash for resolved prefabs`** (about 350 lines). Blocked by CH1, SV4b.
+- Footprint: Edits `crates/exitium_scene/`; Governs none; Hotspots none; New crate edges none.
+- Adds `ResolvedPrefab::content_hash` with its cell, `PrefabStore::{content_hash, content_manifest, warm_content_hashes}`, the `exitium_scene/hash/*` benchmarks and the prefab golden vectors (one with a nested record).
+- Acceptance criteria:
+  - [ ] The "Prefabs" tests and the manifest tests for prefabs; the prefab benchmarks meet their budgets (or amend the two numbers once, with the measured fixed cost).
+
+**CH3. `feat(exitium): content manifest in the facade`** (about 200 lines; high-risk review: facade API). Blocked by CH2, FD2.
+- Footprint: Edits none; Governs none; Hotspots `crates/exitium/`; New crate edges none.
+- Adds `exitium::content` (`ContentSummary`, `manifest`, `compare_summaries`) and the re-exports above.
+- Acceptance criteria:
+  - [ ] A headless app with a data asset and a prefab: two worlds loaded from the same files give equal summaries, one rewritten value gives one `Different`; a compile test names every re-exported item.
+
+**CH4. `feat(editor): content_manifest tool and content_hash fields`** (about 250 lines). Blocked by CH3 and the editor-lane wrappers of `data_get` and `prefab_get` (SP8, #149).
+- Footprint: Edits the editor lane's crate (`crates/exitium_editor/`, path confirmed when SP8 merges); Governs none; Hotspots none; New crate edges none.
+- Adds the `content_hash` result field to the two tools, the `content_manifest` query, the parity-test row and the panel info row.
+- Acceptance criteria:
+  - [ ] The parity test lists `content_manifest`; `data_get` and `prefab_get` return `content_hash` for a `Ready` entry and omit it for a `Waiting` one; `content_manifest` with `remote` returns the `ContentMismatch` list.
+
 ### Threading
 
 All mutation happens on the main thread: the glue systems in `First`, and the editor's command drain. `DataStore` and `PrefabStore` are `Send + Sync` (`Box<dyn Reflect>` and `Arc<ResolvedPrefab>` are), so any number of systems may read them in parallel through `Res`, and the parallel executor needs no lock. A system sees one version of an asset for a whole frame, because the swap only happens in `First`. Parsing and resolving are done inline: the budgets below keep a reload frame under SP4's 20 ms cap. There is no worker thread in either crate. A `ResolvedPrefab` is immutable once built and is shared through `Arc`, so a reload replaces the pointer and never changes a prefab a system is reading. No `unsafe`.
@@ -1011,7 +1135,7 @@ What this spec needs from `Cargo.toml`, `Cargo.lock`, `deny.toml` and `xtask/` (
 
 ## Open questions
 
-Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier drafts are decided (see "Decisions by the owner"). The numbers below are kept.
+Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier drafts are decided (see "Decisions by the owner"). The numbers below are kept. Question 13 was added by the #208 amendment.
 
 4. **Rebasing a variant onto another base:** support it, or `flatten` plus re-create? Recommended: not supported. `data_flatten` and `prefab_flatten` exist, so an agent has the path.
 5. **Reparenting a base node in a variant:** support it? Recommended: no. A variant adds, removes and overrides, and cannot move nodes; `prefab_flatten` then edit is the path.
@@ -1022,10 +1146,11 @@ Each has a recommended answer; the owner decides. Questions 1 to 3 of earlier dr
 10. **Stale entries on save (D14).** A variant or instance override (a leaf, or an element op whose text no longer binds) that no longer fits its base is skipped with a warning, **kept, and written back on save**, so nothing is lost; the caller passes `drop_stale` to clean it up. The alternatives are (a) fail the save until the caller passes `drop_stale`, or (b) drop silently. Recommended: the spec as written. It is the only choice that is both safe and does not block saving after a rename, and it applies to data variants, prefab variants, nested records and scene instances alike. Needed before DA1 (the stale entry shape) and SV1a (the file format).
 11. **Node-id reuse.** Variant patches cannot add an id that the base chain used (`IdCollision`, stale), but a **root prefab** save can give a deleted node's id to a new node, and a variant's or container's override for the old node then lands on the new one. Recommended: accept this for the MVP and document it; follow-up #209 makes `prefab_save` return a warning that lists the loaded variants and containers naming a removed node (it sees loaded ones only, not unloaded scenes).
 12. **Unkeyed lists.** A list whose item has no `list_key` field is replaced whole, and an element edit to it is a whole-list override. Alternative: a positional fallback (ops by index, valid only while the base length is unchanged, else stale). Recommended: no fallback. A positional op is wrong exactly when the base changes, which is the case ops exist for; add a `list_key` field to the item type instead (one attribute).
+13. **Strength of the content hash (D22).** FNV-1a 64 detects accidents, not a hostile peer. Alternative: a cryptographic hash (`blake3` or `sha2`), which needs a dependency decision (license, wasm, ADR) and gives `CONTENT_HASH_VERSION` 2. Recommended: FNV-1a 64 now. The server is authoritative and never trusts a client's hash (SP16), and the format version leaves the way open. Needed before CH1.
 
 ## Implementation issues
 
-Each issue is PR-sized (about 600 changed lines or fewer; one that passes about 700 splits), edits one crate (the facade issues edit none and hold `crates/exitium/`), has a labelled Footprint, acceptance criteria and `Blocked by` lines, and goes into the MVP milestone. The architect files them with `file-issue` after this spec merges, labels `area:data`, `area:scene`, `area:assets` and `area:facade`. `<intake-2>` is the intake issue's number (#157), filled in at filing. Every issue is `Blocked by <intake-2>` (C6). One crate has at most one issue in flight, so each lane runs in the order shown. Each issue updates its crate's `CLAUDE.md` (DA1 creates the data crate's; SC1 creates the scene crate's), adds the benchmarks it names, and states the high-risk areas it touches in the PR Risk section (the serialization format, for the formats; the facade API, for FD2). **26 issues in all: 9 data, 1 assets, 1 edge, 13 prefab, 2 facade.**
+Each issue is PR-sized (about 600 changed lines or fewer; one that passes about 700 splits), edits one crate (the facade issues edit none and hold `crates/exitium/`), has a labelled Footprint, acceptance criteria and `Blocked by` lines, and goes into the MVP milestone. The architect files them with `file-issue` after this spec merges, labels `area:data`, `area:scene`, `area:assets` and `area:facade`. `<intake-2>` is the intake issue's number (#157), filled in at filing. Every issue is `Blocked by <intake-2>` (C6). One crate has at most one issue in flight, so each lane runs in the order shown. Each issue updates its crate's `CLAUDE.md` (DA1 creates the data crate's; SC1 creates the scene crate's), adds the benchmarks it names, and states the high-risk areas it touches in the PR Risk section (the serialization format, for the formats; the facade API, for FD2). **26 issues in all: 9 data, 1 assets, 1 edge, 13 prefab, 2 facade.** The four content-hash follow-ups (CH1 to CH4, in "Content hashes") are not counted and are not filed with them.
 
 ### Data lane (`exitium_data`, Footprint: Edits `crates/exitium_data/`; Governs none; Hotspots none; New crate edges none)
 
@@ -1239,8 +1364,9 @@ These cross-spec edits touch files this PR must not edit. Each is filed as its o
 - **`assets-scene-export.md`, issue #205.** Its "Hot reload" row "Data assets, prefab variants" is answered here (the kinds `Data` and `Prefab`, `take_loaded(kind)` for kinds with one consumer, the dirty-entry rule). SC1 to SC5 are unchanged in scope; the edit adds: the `prefab` field of the scene entity record and the instance patch shape; **`prefabs: Option<&PrefabStore>` on `InstantiateOptions`, `validate_scene` and `SaveOptions`, and `drop_stale` on `SaveOptions`**; **`SavedScene.entities: Vec<Entity>`** (file order, instance nodes in flat pre-order); the **`.`-in-authored-id rule** (`InvalidLabel`); **the new `SceneWarning` and `SceneErrorKind` variants** (`StaleInstanceEntry`, `StaleEntryDropped`, `PrefabNodeDetached`, `InstanceOriginMissing`, `MissingPrefabNode`, `PrefabNotLoaded`, `PrefabStoreMissing`, `InstanceHasComponents`, `AddedInInstancePatch`, `PatchConflict`, `InvalidLabel`); the silent skip of `InstanceOrigin` in `write_scene`; SP4's "unknown envelope field is a warning" rule keeps old scene files loading; SP4's "unknown component type is always an error" is relaxed for **patch entries only** (D14). AP3's `find_references` and the `asset_remove` guard are extended to `Data` and `Prefab` by AK1. FA3's `LoadScene` gains the `WaitingForPrefabs` state in FD2 (FA3 is not reopened); no event shape changes.
 - **`editor-mcp-mvp.md` and SP8 (#149), issue #206.** Adds the 12 data tools and 11 prefab tools of "MCP / editor surface" to the tool table (23 tools, to be totalled against the roughly 90-tool budget with every other spec's tools) and to the parity test. `scene_load`, `scene_validate` and `scene_save` pass `prefabs` and, for `scene_load`, request missing prefabs and return `PrefabsPending`; **`scene_save` gains `drop_stale`** (parity: an agent must be able to clean a stale instance entry), and `scene_load` and `scene_save` surface `StaleInstanceEntry`. **`exitium_scene::InstanceOrigin` is added to `INTERNAL_COMPONENTS`.** Undo of a despawn, copy and paste of an **instance**, and undo of `prefab_refresh` go through `write_scene` (`SaveScope::Entities`) and `instantiate`, never component by component. **What the bus does with an entry whose undo returns `StaleEdit`** (the data edit or prefab edit no longer applies): recommended that the entry is dropped from the stack and the call returns `undo_failed` with the reason, so the user is not stuck on top of an entry that can never run. `play_start` and `play_stop` call `DataStore::begin_play` and `end_play`; **`data_save`, `data_create`, `data_remove`, `prefab_save`, `prefab_create`, `prefab_flatten` and `prefab_remove` are refused in Play**; the save and authoring commands call `note_own_write`; the editor drops a guid's undo entries when a disk reload applies. SP8 builds the Data Asset and Prefab panels, the list and map element UI and the nested badges of "Editor panels". SP8 is ordered after SP10.
 - **`reflect-model.md`, open question 9, issue #207** (runtime-defined types): resolved as not in the MVP (open question 9 above). The same edit documents the well-known `custom` key **`list_key = true`** (one per item struct, on a key leaf) in "Attributes"; no new attribute, no hash change. An optional derive-time check (at most one `list_key` field, a key leaf type) is a separate reflect follow-up if wanted.
+- **Net spec (SP16, `net-server.md`, not written yet):** takes the handshake from "Content hashes": it carries `CONTENT_HASH_VERSION`, `BINARY_FORMAT_VERSION` and the two digests, refuses a peer with `unready > 0`, and on a mismatch exchanges the manifests and calls `compare`. It owns the wire shape and what a mismatch does.
 - **SP9 (Luau):** reads data assets through `DataStore::get(guid) -> &dyn Reflect`.
 - **#61:** unchanged.
 - **`CLAUDE.md` files:** DA1 creates `crates/exitium_data/CLAUDE.md`; each scene issue updates `crates/exitium_scene/CLAUDE.md`.
 
-**Follow-ups filed, not in this PR:** a per-entry content hash of resolved data and prefabs for netcode handshakes (#208; a prefab's hash covers its flat resolved nodes, so it includes nested content); a `prefab_save` warning that lists loaded variants and containers naming a removed node (open question 11, #209); a native-only default for `DataSettings.preload` (#210; on web it fetches every data asset at start, six requests in flight at a time).
+**Follow-ups filed, not in this PR:** a per-entry content hash of resolved data and prefabs for netcode handshakes (#208; specified in "Content hashes" by an amendment, and a prefab's hash covers its flat resolved nodes, so it includes nested content); a `prefab_save` warning that lists loaded variants and containers naming a removed node (open question 11, #209); a native-only default for `DataSettings.preload` (#210; on web it fetches every data asset at start, six requests in flight at a time).

@@ -14,7 +14,7 @@ One `#[derive(Reflect)]` makes a Rust type visible at runtime: its fields, enum 
 - Serialization formats themselves (text: #23, binary: #24). This spec only says what they may read from reflection.
 - The command bus. Reflection supplies the mutation primitives (`apply`, `path_mut`, `clone_boxed`); commands are specced separately.
 - ECS storage and change detection (see #21). Only the reflection side of the component hook is defined here.
-- Types defined purely at runtime with no Rust type (data assets defined in text). Open question 9.
+- Types defined purely at runtime with no Rust type (data assets defined in text). Not in the MVP (open question 9, resolved).
 - Sets (`HashSet`, `BTreeSet`), `VecDeque`, `std::time::Duration`, `usize`/`isize`, trait-object fields, borrowed fields (`&'a T`). None are reflectable in v1 (open question 10; a game that needs a duration stores `f32`/`Num` seconds, a set stores a `Vec` or a `HashMap<K, ()>`).
 - Persisting `Handle<T>` (a process-local arena id). Only `RawHandle` is reflected; typed asset references are open question 13.
 - Entity and component access by MCP tools and commands (`ecs_*`, `SetField`, `InsertComponent`): owned by #21 (see "MCP / editor surface"). This spec owns only the `reflect_*` tools.
@@ -317,7 +317,7 @@ Written as `#[reflect(...)]` on types, fields and variants. Unknown attributes a
 | `hidden` | field, variant | Hide from the **inspector** only. Still serialized, still in MCP schemas (marked hidden) so agents keep parity. | no |
 | `skip` | field | Not reflected, not serialized, not in `TypeInfo` or the hash. Rebuilt with `Default::default()` or its `default` expression in `from_reflect`. | no (absent) |
 | `default` / `default = "path::to_fn"` | field | Value used when the field is missing in dynamic/serialized data. Stored as `fn() -> Box<dyn Reflect>` so schemas can show defaults. | no |
-| `custom(key = literal, ...)` | type, field, variant | Extensible key/value store (`bool`, integer, float, string), e.g. `custom(widget = "color")`. | no |
+| `custom(key = literal, ...)` | type, field, variant | Extensible key/value store (`bool`, integer, float, string), e.g. `custom(widget = "color")`. The well-known key `list_key = true` is described below. | no |
 | `type_name = "..."` | type | Override the stable name. Must contain `::`, except in an `ENGINE_CRATES` crate (see "Stable type names"). | yes (name) |
 | `transparent` | single-field struct | See "TypeInfo". Only for a freely reachable inner field; a transparent cycle is rejected. | yes |
 | `version = N` | type | Declared type version, `N >= 1`, for migrations (`0` is a compile error: it means "undeclared" in headers). Stored in `TypeMeta` and in binary headers, not hashed (see "Schema hash"). A compile error together with `transparent`: a transparent type has no header row, so its version would be lost. | no |
@@ -335,6 +335,15 @@ pub struct Attributes {
 }
 impl Attributes { pub fn custom(&self, key: &str) -> Option<&AttrValue>; }
 ```
+
+**Well-known `custom` key: `list_key = true`.** The data-assets spec (`data-assets-prefabs.md`, D19, "Identity rule") identifies a list element by a key field instead of an index, so an element-level override still finds its element after the base inserts or reorders items. A field of the item struct opts in with `#[reflect(custom(list_key = true))]`. The rules:
+
+- At most one field per item struct carries it. A struct with two is treated as having no key, so its list is replaced whole.
+- It sits on a **key leaf**, that is a field whose type, after resolving `transparent` wrappers, is an integer `Value`, `String`, `bool`, `char`, `Guid` or a unit-only enum. Other field types are not valid keys.
+- It is a plain `custom` entry (`AttrValue::Bool(true)`, read with `Attributes::custom("list_key")`). It adds **no new attribute and no field to `Attributes`**, and because `custom` is not hashed the **schema hash does not change**: adding or removing `list_key` is not a layout change and needs no `version` bump. The MCP generator emits it like any other `custom` key (`x-exitium-list_key`).
+- `exitium_reflect` stores it and does not interpret it. The reader is `exitium_data`, which validates the rules above when it lists a type (`data_types` reports the key and any error).
+
+An optional derive-time check (reject a second `list_key` field, and a `list_key` on a field whose type is not a key leaf) would move that error from listing time to compile time. It is not part of this spec's slices and is a possible separate reflect follow-up, filed by the owner only if wanted.
 
 How consumers read them: the inspector uses `range`, `hidden`, `tooltip`/`docs` and `custom("widget")`. `exitium_serial` reads only `default` (fill missing fields) and relies on `skip` being absent from `TypeInfo`. The MCP schema generator maps `range` to `minimum`/`maximum`, `tooltip`/`docs` to `description`, `default` to `default`, `hidden` to `x-exitium-hidden`, `custom` to `x-exitium-<key>`. Attributes are a closed struct on purpose: a reader can find every attribute with one go-to-definition, with no `dyn Any` attribute store.
 
@@ -666,7 +675,7 @@ Memory, derived from the specced layout on a 64-bit target: `FieldInfo` is about
 6. **Atomic `apply`.** Current design is non-atomic plus a snapshot taken by the caller. A validate-then-mutate `apply` costs a second walk. Recommendation: defer unless the command bus finds the snapshot too costly.
 7. **Docs in shipping builds.** `strip_docs` (on `exitium_reflect`, enabled only through the facade feature for a game's release build) empties `docs` strings. Should shipping builds default to stripped? Recommendation: yes, via `cargo xtask package`, and keep docs in editor/MCP builds.
 8. **No `usize`/`isize`, and `i128`/`u128` included** (for `Guid`). Acceptable? Recommendation: yes, explicit widths keep the binary format platform-independent.
-9. **Runtime-defined types** (a data asset schema authored in text with no Rust struct) need a non-`'static` `TypeInfo` or a leak-on-load scheme. Deferred to the `exitium_data` spec; this model does not preclude it because `TypeRef` is already indirect.
+9. **Runtime-defined types** (a data asset schema authored in text with no Rust struct) need a non-`'static` `TypeInfo` or a leak-on-load scheme. **Resolved: not in the MVP** (owner decision, data-assets spec `data-assets-prefabs.md`, open question 9). A game's data types are Rust structs with `#[derive(Reflect)]` that carry the `ReflectDataAsset` type data, which is what an agent writes. This model does not preclude a later runtime scheme, because `TypeRef` is already indirect.
 10. **Sets, `VecDeque`, `Duration`.** Out of v1 (see Non-goals). `HashSet`/`BTreeSet` fit a `Set` kind or a list-with-uniqueness, `VecDeque` is a `List` impl, `Duration` is a struct `{secs: u64, nanos: u32}`. Recommendation: add them in a follow-up slice once a real game type needs one, with the owner filing the issue; nothing here precludes them. Related, **zero-copy bulk list access** (an `as_bytes` hook for `Vec<f32>` and similar). The latter is the binary-format spec's call (#24); reflect currently exposes `ListInfo.item` so a serializer can special-case with a downcast.
 11. **Enum variant stable ids.** Variant `index` is declaration order, so reordering variants is a breaking change (hashed). Should `#[reflect(index = N)]` pin ids so reordering is safe? Recommendation: not in v1; revisit with the first real save-migration need.
 12. **`trybuild` compile-fail tests.** A dev-dependency (justified in the PR body, extra review). Recommendation: stay with `compile_fail` doc tests until the owner asks.

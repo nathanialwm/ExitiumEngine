@@ -701,6 +701,7 @@ Filed by the architect after this spec merges, into the Jam MVP milestone, with 
   - [ ] A query test command that mints a cursor passes the no-mutation check; one that stamps a component fails it.
   - [ ] `set_field`-shaped bench meets its budget; a panicking test command clears the history and returns `internal`.
   - [ ] A test command whose `undo` returns `Err` is dropped from the stack, the call returns `undo_failed` with the reason and the hint, the entry below then undoes normally, and the same holds for redo; with `steps = 3` and a failure on the second, the first stays applied and `message` says "1 of 3".
+  - [ ] A test batch whose second sub-undo returns `Err` is rolled back (the first sub-undo is applied again, the world matches its state before the undo), the entry is dropped, and `undo_failed` names the failing sub-command and says "rolled back"; a test command whose undo rollback also fails returns `rollback_failed` and clears the history.
 
 **CB3. `feat(command): gestures, batches, entity remap, the subtree codec seam and history dropping`** (about 600 lines). Blocked by `<intake-2>`, CB2.
 - Footprint:
@@ -1157,7 +1158,7 @@ Added by the SP10 amendment (#206). Filed by the architect when this amendment m
   - New crate edges: none
 - Adds `tools/prefab.rs` (part three): `prefab_create` (root or variant; writes first, registers after, `PrefabEdit` undo), `prefab_save` (`write_prefab` or `write_prefab_variant`, `drop_stale`, nested records, `note_own_write`), `prefab_flatten` (`deep`), `prefab_remove` (refused while a variant, a container or a loaded scene's instance uses it); their names join `REFUSED_IN_PLAY`.
 - Acceptance criteria:
-  - [ ] Each command, its undo (`StaleEdit` is `undo_failed`) and the refusal lists; no in-memory-only prefab after a failed write.
+  - [ ] Each command, its undo (`StaleEdit` is `undo_failed`; a failed second step of `data_create` or `data_remove` undo rolls back the first, and a batch with a failing sub-undo restores the world) and the refusal lists; no in-memory-only prefab after a failed write.
   - [ ] All four are refused in Playing and Paused; the Play test of DP5 covers all nine entries, and removing a name from `REFUSED_IN_PLAY` fails it.
 
 **Panel issues (filed by SP8, #149, `Blocked by` DP5 and DP8 and ED11).** Fixed here so SP8 does not reopen them; each moves its commands from `AGENT_ONLY` to `EDITOR_ACTIONS` rows (the table under "Parity test") and adds the action test of the Test plan.

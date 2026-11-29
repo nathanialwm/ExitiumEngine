@@ -15,8 +15,10 @@
 # its place (ADR-0009; see the needs-human block below).
 #
 # Usage: scripts/factory/merge-pr.sh <pr-number>
-# Exit codes: 0 merged, 1 a check failed, 2 checks still pending (or a
-# needs-human PR waiting for the owner's human-approved label and status).
+# Exit codes: 0 merged, 1 a check failed, 2 checks still pending. On a
+# needs-human PR, 2 also means it waits for the owner: the human-approved label
+# or status is missing, or a non-success factory/ai-review was posted at or
+# after the newest approval.
 set -euo pipefail
 
 pr="${1:?usage: merge-pr.sh <pr-number>}"

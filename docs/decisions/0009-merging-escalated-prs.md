@@ -32,6 +32,8 @@ The owner can also ask for more AI review after escalation, as on #171 and #175 
 
 The owner can merge an escalated PR in any of the three offered ways, and nothing on that path needs an AI review to pass. The owner's approval now carries the review for escalated PRs, which is what ADR-0005 intended: after escalation, the owner decides.
 
-`merge-pr.sh` reads the labels before the status checks and compares status timestamps. An approval given before a failing post-escalation verdict needs one more remove-and-re-add of `human-approved`. The orchestrator must not run `merge-pr.sh` on an escalated PR while a fix round the owner asked for is still in progress, because an approval on the old head would merge it; the `factory-run` skill says so.
+`merge-pr.sh` reads the labels before the status checks and compares status timestamps. An approval given before a failing post-escalation verdict needs one more remove-and-re-add of `human-approved`.
+
+The latest-verdict exception relies on the order the orchestrator follows. The approval time that `merge-pr.sh` compares is when `pr-approval.yml` posted the `human-approved` status, not when the owner applied the label, and a review that has not posted its status yet cannot block the merge. So the verdict comes first, the owner's approval after it, and `merge-pr.sh` runs last. The orchestrator must not run `merge-pr.sh` on an escalated PR while a fix round the owner asked for is still in progress, because an approval on the old head would merge it. It must not run it while a review of the head is still running either, because an approval already on that head would merge it before the verdict is posted. The `factory-run` skill says both.
 
 Post-escalation rounds use the `reviewer` only, so `test-reviewer` and its `Test review, round <R> of 3` header take part only in counted rounds.

@@ -36,7 +36,9 @@ group.bench_function(BenchmarkId::new("add", len), |b| { /* ... */ });
 
 The gate matches results by ID. Renaming or deleting a benchmark makes the gate
 fail as "missing at HEAD" unless the PR carries the `bench:removal-ok` label,
-so pick names you will keep.
+so pick names you will keep. Locally, `bench-ci` and `bench-compare` both apply
+the same rule and accept `EXITIUM_ALLOW_REMOVED_BENCHES=1` (or `true`) as the
+opt-out; CI sets it from the label.
 
 ## Sizes
 
@@ -100,10 +102,16 @@ count as HEAD.
    per side (baselines `confirm-base-N`, `confirm-head-N`). The gate fails only
    for a benchmark that this pass flags too.
 
+A change that is not finite counts as flagged. It happens when a benchmark's
+base median is 0 (0 / 0 is NaN, x / 0 is infinite), which cannot show the
+benchmark is within the threshold, so the gate fails closed instead of letting
+it pass.
+
 The output lists every benchmark with its change in each pass and its round
 times, so you can see why it passed or failed. `noise` marks a benchmark the
 first pass flagged and the confirm pass cleared. `bench-compare` re-applies the
-rule to saved rounds without measuring again. At a lower threshold than 5% it
+rule to saved rounds without measuring again, including the check for
+benchmarks missing at HEAD. At a lower threshold than 5% it
 has no confirm rounds for newly flagged benchmarks, so the first pass decides
 alone.
 

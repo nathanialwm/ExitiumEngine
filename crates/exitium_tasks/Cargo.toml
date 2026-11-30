@@ -1,6 +1,6 @@
 [package]
 name = "exitium_tasks"
-description = "Work-stealing job system and tick scheduler."
+description = "Job system: worker pool, thread budget, scoped jobs and parallel loops."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

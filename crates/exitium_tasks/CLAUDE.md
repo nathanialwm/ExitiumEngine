@@ -1,6 +1,6 @@
 # exitium_tasks
 
-Job system: one worker pool, `scope`/`spawn`, `parallel_for`, `par_chunks[_mut]`, `join`, and `ThreadBudget`. Spec: `docs/specs/tasks-job-system.md`. Read it before editing. The crate is still a stub (slices #26 to #30).
+Job system: one worker pool, `scope`/`spawn`, `parallel_for`, `par_chunks[_mut]`, `join`, and `ThreadBudget`. Spec: `docs/specs/tasks-job-system.md`. Read it before editing. Landed: `budget.rs`, `platform.rs`, `stats.rs` and the `pool.rs` lifecycle (#26). Still to come: queues and `scope.rs` (#27), `par.rs` (#28), wasm checks (#29), benches (#30).
 
 ## Public API
 - Safe API only. The same signatures on every target, `Send`/`Sync` bounds included.
@@ -20,7 +20,7 @@ Only `src/scope.rs` is designated (`#[allow(unsafe_code)]`). It holds the lifeti
 None external, and no `rayon`. A switch needs a PR with the measured trigger from the spec. Intake 1 (#156) declares `exitium_core` and the dev-only `criterion` (for `benches/pool.rs`). The planned `reflect` and `profiling` features (off by default) do not exist yet: their edges to `exitium_reflect` and `exitium_profiler` come from Stage 1 tail edge PRs (#65 and the tasks edge PR, roadmap C5).
 
 ## wasm
-Builds on `wasm32-unknown-unknown` and runs inline (`threads == 1`). Only `platform.rs` may use `cfg(target_arch = "wasm32")`. Planned (#26): `clippy.toml` bans `Instant::now`, `thread::spawn` and `available_parallelism` elsewhere. It does not exist yet. Tests run under `ThreadBudget::single()` as the wasm proxy.
+Builds on `wasm32-unknown-unknown` and runs inline (`threads == 1`). Only `platform.rs` may use `cfg(target_arch = "wasm32")`. The crate's `clippy.toml` bans `Instant::now`, `thread::spawn`, `thread::Builder::spawn` and `available_parallelism` elsewhere: use `platform::now_ns`, `spawn_worker` and `available_threads`. It replaces any root `clippy.toml` for this crate, so copy root settings into it if one is ever added. Tests run under `ThreadBudget::single()` as the wasm proxy.
 
 ## Benchmarks
 `benches/pool.rs` (#30), thread count from `EXITIUM_THREADS` (`docs/benchmarks.md`). Required cases are the spec's Performance table. The scaling ratios against a serial loop are binding. Absolute times are provisional ceilings.

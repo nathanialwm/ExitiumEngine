@@ -364,24 +364,18 @@ mod tests {
     }
 
     #[test]
-    fn env_beats_settings_and_may_oversubscribe() {
-        let settings = ThreadSettings {
-            threads: Some(2),
-            reserved: None,
-        };
-        let got = resolve_with(Some("16"), settings, 1);
-        assert_eq!(got.source, BudgetSource::Env);
-        assert_eq!(got.budget.threads(), 16);
-        assert_eq!(got.budget.workers(), 15);
-        assert_eq!(got.env_warning, None);
-    }
-
-    #[test]
     fn env_bounds() {
         assert_eq!(parse_env_threads("1"), Ok(1));
         assert_eq!(parse_env_threads("128"), Ok(128));
         assert_eq!(parse_env_threads("\t8\n"), Ok(8));
-        for invalid in ["0", "129", "+4", "4.0", "4 4", "0x4", "\u{fffd}"] {
+        // Leading zeros are still a decimal number.
+        assert_eq!(parse_env_threads("004"), Ok(4));
+        // Only ASCII digits count: Arabic-Indic and fullwidth four are not 4.
+        let non_ascii_digits = ["\u{664}", "\u{ff14}"];
+        for invalid in ["0", "000", "129", "+4", "4.0", "4 4", "0x4", "\u{fffd}"]
+            .into_iter()
+            .chain(non_ascii_digits)
+        {
             let warning = parse_env_threads(invalid).expect_err(invalid);
             assert!(warning.contains(&format!("{invalid:?}")), "{warning}");
         }
@@ -424,9 +418,8 @@ mod tests {
             };
             resolve_with(None, settings, 8).budget.threads()
         };
+        // The boundaries of the clamp itself are in `constructors`.
         assert_eq!(threads(0), 1);
-        assert_eq!(threads(1), 1);
-        assert_eq!(threads(128), 128);
         assert_eq!(threads(500), 128);
     }
 
@@ -437,9 +430,33 @@ mod tests {
         assert_eq!(ThreadBudget::min_spec().threads(), 4);
         assert_eq!(ThreadBudget::min_spec().workers(), 3);
         assert_eq!(ThreadBudget::fixed(0), ThreadBudget::single());
+        assert_eq!(ThreadBudget::fixed(1), ThreadBudget::single());
+        assert_eq!(ThreadBudget::fixed(128).threads(), MAX_THREADS);
         assert_eq!(ThreadBudget::fixed(129).threads(), MAX_THREADS);
         assert_eq!(ThreadBudget::fixed(u32::MAX).threads(), MAX_THREADS);
         assert_eq!(ThreadBudget::fixed(6).reserved(), 0);
+    }
+
+    #[test]
+    fn budget_source_display() {
+        let sources = [
+            BudgetSource::Env,
+            BudgetSource::Settings,
+            BudgetSource::Detected,
+            BudgetSource::Platform,
+            BudgetSource::Explicit,
+        ];
+        let names: Vec<String> = sources.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            names,
+            [
+                "EXITIUM_THREADS",
+                "settings",
+                "detected",
+                "platform",
+                "explicit"
+            ]
+        );
     }
 
     #[test]

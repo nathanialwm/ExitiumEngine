@@ -90,3 +90,40 @@ mod wasm {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn clock_never_goes_back() {
+        let mut last = now_ns();
+        for _ in 0..1_000 {
+            let now = now_ns();
+            assert!(now >= last, "{now} < {last}");
+            last = now;
+        }
+    }
+
+    #[test]
+    fn reports_at_least_one_thread() {
+        assert!(available_threads() >= 1);
+    }
+
+    #[test]
+    fn worker_runs_its_body_on_a_named_thread() {
+        let (send, receive) = mpsc::channel();
+        let handle = spawn_worker("exitium-test-worker".to_owned(), move || {
+            let name = std::thread::current().name().map(str::to_owned);
+            send.send(name).expect("receiver alive");
+        })
+        .expect("spawn a worker");
+        handle.join().expect("worker body does not panic");
+        assert_eq!(
+            receive.recv().expect("body ran").as_deref(),
+            Some("exitium-test-worker")
+        );
+    }
+}

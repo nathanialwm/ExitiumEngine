@@ -89,12 +89,16 @@ pub struct WorkerStats {
 impl PoolStats {
     /// Builds a snapshot from a pool's budget and counter slots. The last slot
     /// is the shared one for threads that are not workers.
+    ///
+    /// `clock` is `platform::now_ns` in a pool. Each [`PeriodClock::read`]
+    /// calls it after loading its clock, and `uptime_ns` is computed from a
+    /// final call, so no period read here can exceed `uptime_ns`.
     pub(crate) fn collect(
         pool_id: u32,
         resolved: &ResolvedBudget,
-        uptime_ns: u64,
+        born_ns: u64,
         slots: &[ThreadCounters],
-        now_ns: u64,
+        clock: impl Fn() -> u64,
     ) -> Self {
         let budget = &resolved.budget;
         let workers = budget.workers();
@@ -116,8 +120,8 @@ impl PoolStats {
                 index,
                 jobs_executed: load(&slot.jobs_executed),
                 steals: load(&slot.steals),
-                busy_ns: slot.busy.read(now_ns),
-                parked_ns: slot.parked.read(now_ns),
+                busy_ns: slot.busy.read(&clock),
+                parked_ns: slot.parked.read(&clock),
             })
             .collect();
         Self {
@@ -132,7 +136,6 @@ impl PoolStats {
             reserved: budget.reserved(),
             available: resolved.available,
             source: resolved.source,
-            uptime_ns,
             scopes: sum(|c| &c.scopes),
             jobs_spawned: sum(|c| &c.jobs_spawned),
             jobs_executed: sum(|c| &c.jobs_executed),
@@ -143,6 +146,8 @@ impl PoolStats {
             max_queue_depth: max(|c| &c.max_queue_depth),
             max_help_depth: max(|c| &c.max_help_depth),
             workers_detail,
+            // Last, so it is at least as late as every clock read above.
+            uptime_ns: clock().saturating_sub(born_ns),
         }
     }
 }
@@ -172,14 +177,23 @@ pub(crate) struct ThreadCounters {
 /// readable from any thread, including the period still in progress.
 ///
 /// Only the owning thread calls [`start`](Self::start) and
-/// [`stop`](Self::stop), in turn. The one atomic holds either `total` (no
-/// period in progress) or `ACTIVE | (total - started_at)`, wrapping in the low
-/// 63 bits. A reader adds `now` to the second form to get the running total,
-/// so it needs one load and can never mix the total of one period with the
-/// start time of another. 2^63 ns is about 292 years, so the wrap never
-/// loses time.
+/// [`stop`](Self::stop), in turn. `value` holds either `total` (no period in
+/// progress) or `ACTIVE | (total - started_at)`, wrapping in the low 63 bits.
+/// A reader adds its current time to the second form to get the running
+/// total, so one load gives a consistent total and start time: it can never
+/// mix the total of one period with the start of another. 2^63 ns is about
+/// 292 years, so the wrap never loses time.
+///
+/// A reading taken while the owner ends a period may run a few nanoseconds
+/// ahead of the final total (the reader's clock passed the owner's before the
+/// owner stored it). Snapshots are momentary, so that is accepted.
 #[derive(Default)]
-pub(crate) struct PeriodClock(AtomicU64);
+pub(crate) struct PeriodClock {
+    value: AtomicU64,
+    /// Start of the latest period. Only used to keep a reader whose clock is
+    /// behind it from wrapping (see [`read`](Self::read)).
+    started_at: AtomicU64,
+}
 
 const ACTIVE: u64 = 1 << 63;
 const LOW_BITS: u64 = ACTIVE - 1;
@@ -187,9 +201,10 @@ const LOW_BITS: u64 = ACTIVE - 1;
 impl PeriodClock {
     /// Starts a period at `now_ns`. Owning thread only.
     pub(crate) fn start(&self, now_ns: u64) {
-        let total = self.0.load(Ordering::Relaxed);
+        let total = self.value.load(Ordering::Relaxed);
         debug_assert_eq!(total & ACTIVE, 0, "PeriodClock started twice");
-        self.0.store(
+        self.started_at.store(now_ns, Ordering::Relaxed);
+        self.value.store(
             ACTIVE | (total.wrapping_sub(now_ns) & LOW_BITS),
             Ordering::Release,
         );
@@ -197,22 +212,34 @@ impl PeriodClock {
 
     /// Ends the period in progress at `now_ns`. Owning thread only.
     pub(crate) fn stop(&self, now_ns: u64) {
-        let value = self.0.load(Ordering::Relaxed);
+        let value = self.value.load(Ordering::Relaxed);
         debug_assert_ne!(value & ACTIVE, 0, "PeriodClock stopped while idle");
-        self.0
+        self.value
             .store(value.wrapping_add(now_ns) & LOW_BITS, Ordering::Release);
     }
 
-    /// The total so far, counting a period in progress up to `now_ns`. Take
-    /// `now_ns` after this call starts, never before: the `Acquire` load
-    /// orders it after the owner's clock read in `start`.
-    pub(crate) fn read(&self, now_ns: u64) -> u64 {
-        let value = self.0.load(Ordering::Acquire);
+    /// The total so far, counting a period in progress up to the time `clock`
+    /// returns.
+    ///
+    /// `clock` is called only after the `Acquire` load of `value`, which
+    /// happens after the owner's clock read in `start`, so a monotonic clock
+    /// cannot return a time before the period started. A caller that read the
+    /// time first could pass such a time, and the sum would wrap to about
+    /// 2^63. A time before the start is still clamped to the start, so a clock
+    /// that runs behind counts the period as just begun.
+    pub(crate) fn read(&self, clock: impl FnOnce() -> u64) -> u64 {
+        let value = self.value.load(Ordering::Acquire);
         if value & ACTIVE == 0 {
-            value
-        } else {
-            value.wrapping_add(now_ns) & LOW_BITS
+            return value;
         }
+        let now = clock().max(self.started_at.load(Ordering::Relaxed));
+        value.wrapping_add(now) & LOW_BITS
+    }
+
+    /// Whether a period is in progress.
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.value.load(Ordering::Acquire) & ACTIVE != 0
     }
 }
 
@@ -230,16 +257,33 @@ mod tests {
     #[test]
     fn period_clock_accumulates_periods() {
         let clock = PeriodClock::default();
-        assert_eq!(clock.read(1_000), 0);
+        assert_eq!(clock.read(|| 1_000), 0);
+        assert!(!clock.is_active());
         clock.start(1_000);
-        assert_eq!(clock.read(1_000), 0);
-        assert_eq!(clock.read(1_250), 250);
+        assert!(clock.is_active());
+        assert_eq!(clock.read(|| 1_000), 0);
+        assert_eq!(clock.read(|| 1_250), 250);
         clock.stop(1_500);
-        assert_eq!(clock.read(9_000), 500);
+        assert!(!clock.is_active());
+        assert_eq!(clock.read(|| 9_000), 500);
         clock.start(10_000);
-        assert_eq!(clock.read(10_100), 600);
+        assert_eq!(clock.read(|| 10_100), 600);
         clock.stop(10_300);
-        assert_eq!(clock.read(20_000), 800);
+        assert_eq!(clock.read(|| 20_000), 800);
+    }
+
+    #[test]
+    fn period_clock_clamps_a_clock_behind_the_start() {
+        // Round 1 bug: a time taken before the owner's `start` wrapped the sum
+        // to about 2^63. Now it counts the period as just begun.
+        let clock = PeriodClock::default();
+        clock.start(1_000);
+        assert_eq!(clock.read(|| 990), 0);
+        clock.stop(1_400);
+        clock.start(10_000);
+        assert_eq!(clock.read(|| 9_000), 400);
+        assert_eq!(clock.read(|| 0), 400);
+        assert_eq!(clock.read(|| 10_050), 450);
     }
 
     #[test]
@@ -250,42 +294,81 @@ mod tests {
         clock.start(u64::MAX >> 2);
         clock.stop((u64::MAX >> 2) + 7);
         clock.start(u64::MAX >> 1);
-        assert_eq!(clock.read((u64::MAX >> 1) + 3), 10);
+        assert_eq!(clock.read(|| (u64::MAX >> 1) + 3), 10);
     }
 
     #[test]
-    fn collect_sums_slots_and_lists_workers() {
+    fn collect_reports_every_counter_from_its_own_field() {
         let resolved = ResolvedBudget::explicit(ThreadBudget::fixed(3));
         let slots: Vec<ThreadCounters> = (0..3).map(|_| ThreadCounters::default()).collect();
-        for (i, slot) in (1..).zip(&slots) {
-            slot.jobs_executed.store(i, Ordering::Relaxed);
-            slot.steals.store(10 * i, Ordering::Relaxed);
-            slot.max_queue_depth.store(i as u32, Ordering::Relaxed);
+        // A distinct power of ten per field and 1, 2, 3 per slot, so a sum
+        // read from the wrong field or slot cannot match.
+        for (k, slot) in (1..).zip(&slots) {
+            slot.scopes.store(k, Ordering::Relaxed);
+            slot.jobs_spawned.store(10 * k, Ordering::Relaxed);
+            slot.jobs_executed.store(100 * k, Ordering::Relaxed);
+            slot.steals.store(1_000 * k, Ordering::Relaxed);
+            slot.parallel_fors.store(10_000 * k, Ordering::Relaxed);
+            slot.serial_fast_paths.store(100_000 * k, Ordering::Relaxed);
+            slot.panics_caught.store(1_000_000 * k, Ordering::Relaxed);
         }
-        slots[1].parked.start(100);
+        // Different slots hold the maximum of the two high-water marks.
+        for (slot, (queue, help)) in slots.iter().zip([(4, 9), (7, 2), (5, 3)]) {
+            slot.max_queue_depth.store(queue, Ordering::Relaxed);
+            slot.max_help_depth.store(help, Ordering::Relaxed);
+        }
+        slots[0].busy.start(0);
+        slots[0].busy.stop(5);
+        slots[0].parked.start(5);
+        slots[0].parked.stop(55);
+        slots[1].busy.start(10);
+        slots[1].busy.stop(17);
+        slots[1].parked.start(100); // still parked: counted up to the clock
+        slots[2].busy.start(0); // the shared slot is not a worker
+        slots[2].busy.stop(9);
 
-        let stats = PoolStats::collect(7, &resolved, 50, &slots, 160);
+        let stats = PoolStats::collect(7, &resolved, 40, &slots, || 160);
         assert_eq!(stats.mode, PoolMode::Threaded);
         assert_eq!(stats.pool_id, 7);
-        assert_eq!((stats.threads, stats.workers), (3, 2));
+        assert_eq!((stats.threads, stats.workers, stats.reserved), (3, 2, 0));
+        assert_eq!(stats.available, resolved.available);
         assert_eq!(stats.source, BudgetSource::Explicit);
-        assert_eq!(stats.uptime_ns, 50);
-        assert_eq!(stats.jobs_executed, 1 + 2 + 3);
-        assert_eq!(stats.jobs_stolen, 10 + 20 + 30);
-        assert_eq!(stats.max_queue_depth, 3);
-        assert_eq!(stats.max_help_depth, 0);
-        // The shared slot (index 2) is summed but is not a worker.
-        let indices: Vec<u32> = stats.workers_detail.iter().map(|w| w.index).collect();
-        assert_eq!(indices, [0, 1]);
-        assert_eq!(stats.workers_detail[1].parked_ns, 60);
-        assert_eq!(stats.workers_detail[0].parked_ns, 0);
+        assert_eq!(stats.uptime_ns, 120);
+        assert_eq!(stats.scopes, 6);
+        assert_eq!(stats.jobs_spawned, 60);
+        assert_eq!(stats.jobs_executed, 600);
+        assert_eq!(stats.jobs_stolen, 6_000);
+        assert_eq!(stats.parallel_fors, 60_000);
+        assert_eq!(stats.serial_fast_paths, 600_000);
+        assert_eq!(stats.panics_caught, 6_000_000);
+        assert_eq!(stats.max_queue_depth, 7);
+        assert_eq!(stats.max_help_depth, 9);
+        assert_eq!(
+            stats.workers_detail,
+            [
+                WorkerStats {
+                    index: 0,
+                    jobs_executed: 100,
+                    steals: 1_000,
+                    busy_ns: 5,
+                    parked_ns: 50,
+                },
+                WorkerStats {
+                    index: 1,
+                    jobs_executed: 200,
+                    steals: 2_000,
+                    busy_ns: 7,
+                    parked_ns: 60,
+                },
+            ]
+        );
     }
 
     #[test]
     fn single_thread_snapshot_is_inline() {
         let resolved = ResolvedBudget::explicit(ThreadBudget::single());
         let slots = [ThreadCounters::default()];
-        let stats = PoolStats::collect(1, &resolved, 0, &slots, 0);
+        let stats = PoolStats::collect(1, &resolved, 0, &slots, || 0);
         assert_eq!(stats.mode, PoolMode::Inline);
         assert_eq!(stats.workers, 0);
         assert!(stats.workers_detail.is_empty());

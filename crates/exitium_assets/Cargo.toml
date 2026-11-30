@@ -8,7 +8,36 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core and the decoders only (assets-scene-export.md, "Wiring
+# for the intake PRs"). Hot reload polls with std, so there is no file-watch
+# crate (D11).
 [dependencies]
+exitium_core.workspace = true
+hound.workspace = true
+lewton.workspace = true
+png.workspace = true
+ttf-parser.workspace = true
+
+# `fetch` on the web; `RequestCache` is for hot reload's `cache: "reload"`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "Headers",
+    "Request",
+    "RequestCache",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+] }
+web-time.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+web-sys.workspace = true
 
 [lints]
 workspace = true

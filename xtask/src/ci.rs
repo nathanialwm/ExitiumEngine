@@ -11,6 +11,7 @@ use crate::run;
 const NATIVE_ONLY: &[&str] = &[
     "xtask",
     "exitium_reflect_derive",
+    "exitium_ecs_derive",
     "exitium_editor",
     "exitium_cli",
 ];
@@ -18,7 +19,20 @@ const NATIVE_ONLY: &[&str] = &[
 /// Off-by-default features that change what a crate compiles. The workspace
 /// runs build with default features, so clippy, test and wasm also check each
 /// crate here with its feature on.
-const FEATURE_CHECKS: &[(&str, &str)] = &[("exitium_profiler", "profiling")];
+const FEATURE_CHECKS: &[(&str, &str)] = &[
+    ("exitium_profiler", "profiling"),
+    ("exitium_ecs", "profiling"),
+];
+
+/// Like `FEATURE_CHECKS`, but for features that cannot build for
+/// `wasm32-unknown-unknown` (Tracy's C++ client). Clippy and test check them on
+/// the host only; the wasm step skips them.
+const NATIVE_FEATURE_CHECKS: &[(&str, &str)] = &[("exitium_profiler", "tracy")];
+
+/// Every `(crate, feature)` pair that clippy and test check on the host.
+fn host_feature_checks() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    FEATURE_CHECKS.iter().chain(NATIVE_FEATURE_CHECKS)
+}
 
 pub fn step(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -58,7 +72,7 @@ fn clippy() -> Result<(), String> {
             "warnings",
         ],
     )?;
-    for (name, feature) in FEATURE_CHECKS {
+    for (name, feature) in host_feature_checks() {
         run(
             "cargo",
             &[
@@ -93,7 +107,7 @@ fn test() -> Result<(), String> {
     } else {
         run("cargo", &["test", "--workspace"])?;
     }
-    for (name, feature) in FEATURE_CHECKS {
+    for (name, feature) in host_feature_checks() {
         run("cargo", &["test", "-p", name, "--features", feature])?;
     }
     Ok(())

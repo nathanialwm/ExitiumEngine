@@ -8,7 +8,46 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core only (app-platform.md, "Intake wiring"). The ecs, app
+# and reflect edges arrive with intake 2, behind the `plugin` feature.
 [dependencies]
+exitium_core.workspace = true
+web-time.workspace = true
+winit.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+# Text input and clipboard (#177), on top of the workspace features.
+web-sys = { workspace = true, features = [
+    "Clipboard",
+    "ClipboardEvent",
+    "CompositionEvent",
+    "CssStyleDeclaration",
+    "DataTransfer",
+    "DomRect",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "FocusOptions",
+    "HtmlElement",
+    "HtmlInputElement",
+    "InputEvent",
+    "KeyboardEvent",
+    "Navigator",
+    "Node",
+] }
+
+# Gated: gilrs-core needs libudev to build on Linux, and Windows and Chrome are
+# the tested targets.
+[target.'cfg(any(windows, target_family = "wasm"))'.dependencies]
+gilrs.workspace = true
+
+# Gated: arboard has no wasm32 backend (the web clipboard goes through web-sys).
+[target.'cfg(windows)'.dependencies]
+arboard.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
 
 [lints]
 workspace = true

@@ -8,7 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# No edge to exitium_ecs in either direction (mvp-roadmap.md C7).
 [dependencies]
+bytemuck.workspace = true
+exitium_reflect.workspace = true
+lz4_flex.workspace = true
+
+# Tests name `Num` and `Guid`, which reflect does not re-export, so core is
+# dev-only (serial-text-format.md, "Wiring for the intake PRs").
+[dev-dependencies]
+criterion.workspace = true
+exitium_core.workspace = true
 
 [lints]
 workspace = true

@@ -11,6 +11,15 @@ license = "MIT"
 repository = "https://github.com/nathanialwm/ExitiumEngine"
 
 [workspace.dependencies]
+# Workspace crates. Path only: nothing is published (`publish = false`).
+exitium_core = { path = "crates/exitium_core" }
+exitium_ecs = { path = "crates/exitium_ecs" }
+exitium_ecs_derive = { path = "crates/exitium_ecs_derive" }
+exitium_profiler = { path = "crates/exitium_profiler" }
+exitium_reflect = { path = "crates/exitium_reflect" }
+exitium_reflect_derive = { path = "crates/exitium_reflect_derive" }
+exitium_tasks = { path = "crates/exitium_tasks" }
+
 # Dev-only: benchmark harness for the 5% regression gate (docs/benchmarks.md).
 # Default features off: no rayon or plotters; `cargo xtask bench-ci` only reads
 # criterion's JSON estimates.
@@ -25,6 +34,75 @@ glam = { version = "0.34.3", default-features = false, features = ["std", "f64",
 # opt into `std` themselves.
 tracing = { version = "0.1.44", default-features = false }
 
+# Stage 1 (intake 1, #156). One line each: licence; wasm32; why not std. The
+# owning spec, named in brackets, has the full argument.
+
+# Proc macros: compile time only, never linked into a game or the wasm output.
+# MIT OR Apache-2.0; host only; std cannot parse Rust syntax with spans (reflect-model.md).
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+# MIT OR Apache-2.0; host only; readable token templates for the derives, std has none (reflect-model.md).
+quote = "1"
+# MIT OR Apache-2.0; host only; token types usable outside a proc macro, so derive logic is unit-tested (reflect-model.md).
+proc-macro2 = "1"
+
+# Profiler (ecs-scheduler.md, "Intake wiring").
+# MIT; builds for wasm32; the span registry under StatsLayer and init(), std has no span subscriber.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
+# MIT (tracy-client MIT OR Apache-2.0, vendored Tracy C++ BSD-3-Clause); native only, behind `tracy`; std has no Tracy client.
+tracing-tracy = "0.12.0"
+
+# Serial binary container (serial-binary-format.md).
+# MIT; pure Rust, builds for wasm32, `safe-*` keeps it unsafe-free; std has no compression.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+# Zlib OR Apache-2.0 OR MIT; no_std, builds for wasm32; safe byte casts, std needs `unsafe` (render adds `derive`).
+bytemuck = "1.25.2"
+
+# Platform (app-platform.md, "Intake wiring").
+# Apache-2.0; builds for wasm32 (canvas); std has no window or event loop. `x11` loads libX11 at run time.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+# MIT OR Apache-2.0; native re-exports std::time; std's Instant::now panics on wasm32.
+web-time = "1.1.0"
+# Apache-2.0 OR MIT; WGI on Windows and the Gamepad API on wasm32; std has no gamepad API.
+gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
+# MIT OR Apache-2.0; Windows only (the web uses web-sys); std has no clipboard and Win32 FFI needs unsafe.
+arboard = { version = "3.7.0", default-features = false }
+
+# Web bindings: wasm32 only, already in winit's and wgpu's wasm trees.
+# MIT OR Apache-2.0; wasm32 only; JS interop (JsCast, closures), std has none.
+wasm-bindgen = "0.2.130"
+# MIT OR Apache-2.0; wasm32 only; spawn_local and JsFuture, std has no executor for JS promises.
+wasm-bindgen-futures = "0.4.80"
+# MIT OR Apache-2.0; wasm32 only; Uint8Array and Promise, std has none.
+js-sys = "0.3.107"
+# MIT OR Apache-2.0; wasm32 only; DOM and fetch, std has none. Crates add their own features on top of these.
+web-sys = { version = "0.3.107", features = ["Window", "Document", "Element", "HtmlCanvasElement", "console"] }
+
+# Render (render-v1.md, "Dependencies and wiring").
+# MIT OR Apache-2.0; `webgpu` is the wasm32 backend, the native ones compile out there; the GPU API, std has none.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan", "metal", "webgpu"] }
+# MIT OR Apache-2.0 OR Zlib; builds for wasm32; text shaping, layout and glyph atlas, std has none.
+glyphon = "0.12.0"
+
+# Physics (physics-2d.md, "Dependencies").
+# Apache-2.0; builds for wasm32; a rigid-body solver with broad and narrow phase and CCD, std has none.
+rapier2d = { version = "0.36.1", default-features = false, features = ["dim2", "f32", "std", "block-solver", "debug-render"] }
+
+# Audio and asset decoders (assets-scene-export.md, "Dependencies").
+# MIT OR Apache-2.0 (pulls triple_buffer, MPL-2.0, ADR-0006); cpal WebAudio on wasm32; a mixer, std has none.
+kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
+# MIT OR Apache-2.0; builds for wasm32; PNG decode and encode, std has no inflate.
+png = "0.18.1"
+# Apache-2.0; builds for wasm32; WAV parsing, std has none.
+hound = "3.5.1"
+# MIT OR Apache-2.0 (ogg BSD-3-Clause); builds for wasm32; Ogg Vorbis decode, std has none.
+lewton = "0.10.2"
+# MIT OR Apache-2.0; builds for wasm32; font validation, std has none.
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
+
+# UI (ui-mvp.md, "Wiring").
+# MIT; builds for wasm32, no transitive dependencies with these features; a flexbox solver, std has no layout.
+taffy = { version = "0.15.1", default-features = false, features = ["std", "flexbox"] }
+
 [workspace.lints.rust]
 # Denied by default; designated modules opt in with #[allow(unsafe_code)] (see CLAUDE.md unsafe policy).
 unsafe_code = "deny"
@@ -33,6 +111,12 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 dbg_macro = "deny"
+
+[workspace.lints.cargo]
+# Intake PRs declare a stage's dependencies before its lane issues use them
+# (mvp-roadmap.md C5), so a dependency is often unused for a while. Never remove
+# one to quiet a warning: that edits Cargo.lock, which lane issues must not touch.
+unused_dependencies = "allow"
 
 [profile.dev]
 opt-level = 1

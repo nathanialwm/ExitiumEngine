@@ -8,6 +8,13 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # Unmaintained, not a vulnerability. glyphon -> cosmic-text -> fontdb pulls
+    # it into the render tree whatever exitium_assets uses, and it parses only
+    # font files the project ships. Remove when no crate in the tree uses it
+    # (#292).
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; required by glyphon's cosmic-text; no fix available" },
+]
 
 [licenses]
 version = 2
@@ -26,6 +33,13 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
 ]
+
+# ADR-0006: the only copyleft exception. `triple_buffer` (MPL-2.0) is reached
+# through `kira` only and never modified. Any other crate or licence needs its
+# own ADR.
+[[licenses.exceptions]]
+crate = "triple_buffer"
+allow = ["MPL-2.0"]
 
 # Workspace crates are not published to crates.io yet, so skip license checks on them.
 [licenses.private]

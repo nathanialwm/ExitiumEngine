@@ -8,7 +8,49 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core only (render-v1.md, "Dependencies and wiring"). The ecs,
+# app and reflect edges arrive with intake 2.
 [dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
+exitium_core.workspace = true
+glyphon.workspace = true
+tracing = { workspace = true, features = ["std"] }
+wgpu.workspace = true
+
+# Makes `Renderer` Send + Sync on the single-threaded web build.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures.workspace = true
+wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }
+
+# winit, web-time and the web crates are for the Stage 1 example (I12) only: it
+# opens its own window because C1 forbids an edge to exitium_platform.
+[dev-dependencies]
+criterion.workspace = true
+web-time.workspace = true
+winit.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+web-sys.workspace = true
+
+# Placeholder files until I4, I9, I15 and I20 fill them: Cargo fails on a
+# [[bench]] with no file. `camera` (I3) and `debug` (I11) are added by their
+# own issues.
+[[bench]]
+name = "batch"
+harness = false
+
+[[bench]]
+name = "text"
+harness = false
+
+[[bench]]
+name = "extract"
+harness = false
+
+[[bench]]
+name = "frame"
+harness = false
 
 [lints]
 workspace = true

@@ -17,7 +17,7 @@ Text format (human-editable, diff-friendly) and custom binary format (schema-has
 None designated. Zero-copy and aligned bulk arrays may want it: `TODO(spec #24)`. If a spec adds a designated module, it follows the root rules (`// SAFETY:` comments, Miri tests).
 
 ## Dependencies
-`exitium_core`, `exitium_reflect`. Compression crates (zstd, LZ4) are new dependencies. Justify each in the PR body (ADR-0005) and add a single entry in `[workspace.dependencies]`. Which ones: `TODO(spec #24)`.
+Declared by intake 1 (#156), so serial issues never edit the manifest: `exitium_reflect`, `lz4_flex` and `bytemuck` (`serial-binary-format.md`, "Dependencies"); `exitium_core` and `criterion` are dev-only (`serial-text-format.md`, "Wiring for the intake PRs"). No `proptest`: randomized tests use a seeded std generator. No edge to `exitium_ecs` (roadmap C7) or any other runtime crate.
 
 ## wasm
 The crate is not in `NATIVE_ONLY` (`xtask/src/ci.rs`), so it must build for `wasm32-unknown-unknown` today. `TODO(spec #24)`: wasm status of the format and compression crates.

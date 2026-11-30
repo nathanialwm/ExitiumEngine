@@ -15,5 +15,9 @@ exitium_reflect_derive.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 
+[[bench]]
+name = "registry"
+harness = false
+
 [lints]
 workspace = true

@@ -1,0 +1,9 @@
+# Clippy config for exitium_tasks only (clippy reads the nearest clippy.toml).
+# These calls panic or do not exist on wasm32-unknown-unknown. Only
+# src/platform.rs may use them, with a local `allow` that gives the reason.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "panics on wasm32; use platform::now_ns" },
+    { path = "std::thread::spawn", reason = "no threads on wasm32; use platform::spawn_worker" },
+    { path = "std::thread::Builder::spawn", reason = "no threads on wasm32; use platform::spawn_worker" },
+    { path = "std::thread::available_parallelism", reason = "unsupported on wasm32; use platform::available_threads" },
+]

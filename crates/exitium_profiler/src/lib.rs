@@ -15,6 +15,53 @@
 //! record. Cargo unifies features, so one crate in the build enabling
 //! `exitium_profiler/profiling` turns spans on everywhere.
 //!
+//! # The `tracy` feature
+//!
+//! Off by default, native targets only (enabling it for `wasm32` is a compile
+//! error). It turns on `profiling` and adds `init_tracy` and `InitError`.
+//! `init_tracy` sends every span to the
+//! [Tracy](https://github.com/wolfpld/tracy) profiler as a zone, with the
+//! span's fields as the zone's text. Without the feature, neither Tracy nor
+//! its C++ client is compiled. [`mark_frame`] is always available: call it
+//! once per rendered frame. It emits a Tracy frame mark in a `tracy` build and
+//! does nothing otherwise.
+//!
+//! To attach the Tracy viewer locally:
+//!
+//! 1. Get the Tracy viewer **v0.15.0**. The viewer and the client must be the
+//!    same Tracy release, and this crate vendors v0.15.0 (`tracy-client-sys`
+//!    0.31.0). On Windows, download the v0.15.0 Windows build from
+//!    <https://github.com/wolfpld/tracy/releases> and run
+//!    `tracy-profiler.exe`. On Linux and macOS, build `profiler/` from the
+//!    v0.15.0 source tag.
+//! 2. Build with `exitium_profiler/tracy` on, call `init_tracy()` once at the
+//!    start of `main`, and call [`mark_frame`] once per rendered frame.
+//! 3. Run the program and the viewer **on the same machine**, and click
+//!    *Connect* in the viewer. The program appears in the viewer's list of
+//!    discovered clients; otherwise enter `127.0.0.1`. The client listens on
+//!    `127.0.0.1`, TCP port 8086 (set `TRACY_PORT` to change it).
+//!
+//! The ignored smoke test in `tests/tracy_smoke.rs` follows these steps and
+//! lists what the viewer should show:
+//! `cargo test -p exitium_profiler --features tracy --test tracy_smoke -- --ignored --nocapture`.
+//!
+//! What a `tracy` build does at run time:
+//!
+//! - Tracy's client starts before `main`, whether or not `init_tracy` is
+//!   called. Until a viewer connects it keeps every zone in memory, so memory
+//!   grows over a long session, and it sends that data when the viewer
+//!   connects. A program that exits before then loses its data unless
+//!   `TRACY_NO_EXIT=1` is set, which makes it wait for a viewer.
+//! - The client is built with Tracy's `only-localhost` option. It listens on
+//!   `127.0.0.1` only and announces itself to viewers with a UDP broadcast to
+//!   `127.255.255.255`, so only a viewer on the same machine can find it or
+//!   connect, and the listener raises no firewall prompt. Any local process
+//!   can still connect and read the profile, so never ship a `tracy` build.
+//! - Context switches and CPU sampling need an administrator (Windows) or
+//!   root (Linux) process. Without them the viewer still shows every zone.
+//! - Every `tracing` span in the process reaches Tracy, including spans from
+//!   dependencies, not only [`profile_scope!`] spans.
+//!
 //! # Span naming convention
 //!
 //! Name a span `crate::system`: the crate that owns the work, then the system
@@ -38,9 +85,42 @@
 //!   (entity counts, asset paths) in logs, not in span names, or the profiler
 //!   shows one row per value.
 
+#[cfg(all(feature = "tracy", target_arch = "wasm32"))]
+compile_error!(
+    "the `tracy` feature of exitium_profiler is native only: Tracy's C++ client \
+     cannot be built for wasm32. Build for the web without `tracy`."
+);
+
+#[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+mod tracy;
+
+#[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+pub use tracy::{InitError, init_tracy};
+
 /// `true` when the crate was built with the `profiling` feature, i.e. when
 /// [`profile_scope!`] records spans.
 pub const ENABLED: bool = cfg!(feature = "profiling");
+
+/// Ends the current frame for the profilers that split time into frames.
+///
+/// Call it once per rendered frame, after the frame's work. In a `tracy` build
+/// it emits a Tracy frame mark, so the Tracy viewer divides its timeline into
+/// frames. Otherwise it does nothing.
+///
+/// ```
+/// for _ in 0..3 {
+///     {
+///         exitium_profiler::profile_scope!("my_game::frame");
+///         // ... update and render ...
+///     }
+///     exitium_profiler::mark_frame();
+/// }
+/// ```
+#[inline]
+pub fn mark_frame() {
+    #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+    tracy::frame_mark();
+}
 
 /// Re-exports for the macro expansion. Not public API.
 #[cfg(feature = "profiling")]
@@ -115,6 +195,15 @@ macro_rules! profile_scope {
 
 #[cfg(test)]
 mod tests {
+    /// The app calls `mark_frame` every frame in every build, so it must run
+    /// with no subscriber and, in a `tracy` build, before `init_tracy`.
+    #[test]
+    fn mark_frame_runs_without_a_subscriber() {
+        for _ in 0..3 {
+            crate::mark_frame();
+        }
+    }
+
     /// A `const fn` cannot create a span, so this only compiles if every scope
     /// (in a loop, nested, and as siblings in one block) expands to nothing.
     #[cfg(not(feature = "profiling"))]

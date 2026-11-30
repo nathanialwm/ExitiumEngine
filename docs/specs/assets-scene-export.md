@@ -216,12 +216,22 @@ All decoders are pure functions on `&[u8]` plus limits, so tests and benchmarks 
 |---|---|---|---|---|
 | Image | `png` 0.18 | PNG, any colour type and bit depth, interlaced, tRNS. Only the default image of an APNG. Gamma and ICC chunks are ignored: pixels are treated as sRGB. | `DecodedImage` | dimension over `max_image_dim` is `TooLarge`; corrupt data is `Decode` |
 | Audio | `hound` 3.5, `lewton` 0.10 | WAV PCM 8, 16, 24, 32 bit and float 32; Ogg Vorbis. 1 or 2 channels. Sample rate 8,000 to 192,000 Hz. | `DecodedAudio` (`i16` and others scaled to `[-1, 1]`) | more than 2 channels is `Unsupported`; over `max_audio_frames` is `TooLarge` (16 Mi frames, about 6 minutes at 44.1 kHz) |
-| Font | `ttf-parser` 0.25 | TrueType and OpenType, face 0. Not `.ttc`. | The original bytes, after `Face::parse` succeeds | invalid is `Decode`; over 16 MiB is `TooLarge` |
+| Font | `skrifa` 0.40 (see "Font validation" below) | One TrueType or OpenType face. A `.ttc` collection is rejected. | The original bytes, after `validate_font` succeeds | invalid is `Decode`; over 16 MiB is `TooLarge` |
 | Scene, Text | std | UTF-8, a leading BOM is dropped | `String` | invalid UTF-8 is `Utf8` |
 
 `image::decode_png` writes straight into the final `Vec<u8>` (one allocation), expands palettes, grey and 16-bit data to RGBA8, and then, when `edge_bleed` is set, **bleeds colour into fully transparent pixels**: it repeats 8 passes, each copying the colour of a neighbouring pixel with non-zero alpha into a transparent pixel (alpha stays 0). This removes the dark fringe that linear filtering and mips show at sprite edges, which resolves render-v1.md open question 5 without a premultiplied pipeline. It is a no-op for an image with no transparent pixel. Pixel art turns it off together with `Nearest` filtering. `image::encode_png(width, height, rgba8)` is the one encoder, used for screenshots (render returns RGBA8 and does not encode, render-v1.md).
 
 Decode is the whole cost of "decoding fonts": render's `FontStore::insert_font(guid, bytes)` rebuilds the face itself. The assets crate only guarantees the bytes are a font, so a bad file fails at load with a path and not later inside the shaper.
+
+**Font validation (RUSTSEC-2026-0192, #292).** `ttf-parser` is marked unmaintained, with no fix, and its advisory names `skrifa` as the replacement. `validate_font` therefore uses `skrifa`, not `ttf-parser`. It is the same dependency family that render's text stack already compiles for wasm32 (`cosmic-text` 0.19 depends on `skrifa` 0.40), so it adds no new package to `Cargo.lock` (licence `MIT OR Apache-2.0`; "Dependencies" has the row). `validate_font(bytes: &[u8]) -> Result<(), AssetError>` returns `Decode` unless all of these hold, in this order:
+
+1. `skrifa::FontRef::new(bytes)` succeeds. It reads the sfnt table directory and accepts the TrueType (`0x00010000`), `OTTO` (CFF) and `true` versions. It rejects a `ttcf` collection and any other magic, so the "Not `.ttc`" rule is now enforced by the bytes and not only by the file extension.
+2. The `head`, `hhea` and `maxp` tables are present and parse (`TableProvider::head`, `hhea`, `maxp`).
+3. `head.units_per_em` is in `16..=16384`, and `maxp.num_glyphs` is at least 1.
+
+Rules 2 and 3 are what `ttf_parser::Face::parse` checked, read from its 0.25.1 source: it requires `head`, `hhea` and `maxp`, a `units_per_em` in that range and a non-zero glyph count. Nothing else is read, so a font with a broken `glyf`, `cmap` or `name` table passes validation and fails later in the shaper; this was already so before. One difference is intended: `Face::parse(bytes, 0)` accepts a `.ttc` and reads its first face, which the spec never wanted.
+
+Checked on 2026-11-30 with a scratch crate outside the repo (`skrifa` 0.40.0 with `default-features = false, features = ["std"]`) on the host and on `wasm32-unknown-unknown`. On Windows system fonts, `arial.ttf` and `segoeui.ttf` pass in both parsers, `msgothic.ttc` is `Decode` in `skrifa` and accepted by `ttf-parser`, and a text file and a 200-byte truncation of `arial.ttf` are `Decode` in both. A3's tests repeat these cases with the OFL fixture (a collection built by prefixing a `ttcf` header, a text file, a truncation sweep, a zeroed `head` table, `units_per_em` of 8 and of 16385, a zero glyph count).
 
 #### Hand-off to consumers
 
@@ -899,7 +909,7 @@ Complexity: scene parse and write are O(source bytes); instantiate is O(componen
 
 ## Dependencies
 
-All versions were checked on crates.io on 2026-11-18. A scratch crate outside the repo (`kira` with `default-features = false, features = ["cpal"]`, `png`, `hound`, `lewton`, `ttf-parser` with `std`, the wasm-only crates below, and `zip` on native) passed `cargo check` for the host and for `wasm32-unknown-unknown`, using the exact APIs this spec names (`png::Decoder`, `hound::WavReader`, `lewton::inside_ogg::OggStreamReader`, `ttf_parser::Face::parse`, kira's `MockBackend`, sub-tracks and `StaticSoundData { frames: Arc<[Frame]>, .. }`).
+All versions were checked on crates.io on 2026-11-18. A scratch crate outside the repo (`kira` with `default-features = false, features = ["cpal"]`, `png`, `hound`, `lewton`, `ttf-parser` with `std` (replaced by `skrifa` on 2026-11-30: "Font validation" under "Decoders"), the wasm-only crates below, and `zip` on native) passed `cargo check` for the host and for `wasm32-unknown-unknown`, using the exact APIs this spec names (`png::Decoder`, `hound::WavReader`, `lewton::inside_ogg::OggStreamReader`, `ttf_parser::Face::parse` (now `skrifa::FontRef::new`), kira's `MockBackend`, sub-tracks and `StaticSoundData { frames: Arc<[Frame]>, .. }`).
 
 | Crate | Version | Features | Used by | Licence | wasm32 | Why not std |
 |---|---|---|---|---|---|---|
@@ -907,13 +917,18 @@ All versions were checked on crates.io on 2026-11-18. A scratch crate outside th
 | `png` | 0.18.1 | default | `exitium_assets` | MIT OR Apache-2.0 | yes | PNG decode and encode (inflate, filters, Adam7). Chosen over `image` (0.25.10): `image` adds format abstraction, `moxcms` and more for formats the MVP does not read. Its `png` feature is this crate. |
 | `hound` | 3.5.1 | default | `exitium_assets` | Apache-2.0 | yes | WAV parsing. Last release 2023. |
 | `lewton` | 0.10.2 | default | `exitium_assets` | MIT OR Apache-2.0 | yes | Ogg Vorbis decode; brings `ogg` 0.8 (BSD-3-Clause), `byteorder`, `tinyvec`. Last release January 2021 with about 10 million downloads: maintenance risk, accepted for the MVP, and the decoder is behind one function so it can be replaced. |
-| `ttf-parser` | 0.25.1 | `default-features = false`, `["std"]` | `exitium_assets` | MIT OR Apache-2.0 | yes | Font validation without the layout tables. `cosmic-text` (render's text stack) also uses it, so the lock may gain no package; intake checks. |
+| `skrifa` | 0.40.0 | `default-features = false`, `["std"]` | `exitium_assets` | MIT OR Apache-2.0 | yes (already in the wasm tree through `cosmic-text`) | Font validation without the layout tables ("Font validation"). **Replaces `ttf-parser`** (RUSTSEC-2026-0192, unmaintained). The version is the one `cosmic-text` 0.19 uses, so `Cargo.lock` gains no package (it already holds `skrifa` 0.40.0 and `read-fonts` 0.37.0, and `swash` brings 0.44.0 as a second version that the `multiple-versions = "warn"` policy already covers). When `cosmic-text` moves to a newer `skrifa`, this entry moves with it in the same PR. |
 | `wasm-bindgen-futures` | 0.4.80 | default | `exitium_assets`, wasm32 | MIT OR Apache-2.0 | wasm only | `spawn_local` and `JsFuture` for `fetch`; std has no executor. Declared once in `[workspace.dependencies]` (render lists the same entry). |
 | `js-sys` | 0.3.107 | default | `exitium_assets`, wasm32 | MIT OR Apache-2.0 | wasm only | `Uint8Array` and `Promise`. Already in the wasm tree. |
 | `web-sys` | 0.3.107 | the workspace entry plus `Window`, `Response`, `Request`, `RequestInit`, `RequestMode`, `RequestCache`, `Headers` for assets (a superset, so the fetch code never needs a manifest edit; `RequestCache` is for hot reload's `cache: "reload"`); `Window`, `Document`, `Event`, `EventTarget`, `console` for the audio and assets examples | `exitium_assets`, `exitium_audio` (dev) | MIT OR Apache-2.0 | wasm only | `fetch` and the gesture listener in the example. Features are additive, so the workspace entry from app-platform.md is reused with `features = [..]` added per crate. |
 | `web-time` | 1.1.0 | the workspace entry of app-platform.md | `exitium_assets`, wasm32 | MIT OR Apache-2.0 | yes | The decode budget measures time; `std::time::Instant::now()` panics on `wasm32-unknown-unknown`. |
 | `wasm-bindgen` | 0.2.130 | the workspace entry | `exitium_assets`, `exitium_audio` (dev) | MIT OR Apache-2.0 | wasm only | Already declared by app-platform.md. |
 | `zip` | 9.7.0 | `default-features = false`, `["deflate-flate2"]` | `exitium_cli` | MIT | native only (CLI) | Deterministic zip with forward-slash entries. Brings `flate2` with `miniz_oxide` (pure Rust), `crc32fast`, `indexmap` and others. The default features (aes, bzip2, zstd, xz, time) are not wanted. |
+
+**The `ttf-parser` advisory.** Intake 1 (#156) shipped `ttf-parser` in `exitium_assets` and added an `[advisories] ignore` entry for `RUSTSEC-2026-0192` to `deny.toml`. Removing the dependency from `exitium_assets` does **not** remove it from the tree: `glyphon` 0.12 depends on `cosmic-text` 0.19, which depends on `fontdb` `^0.23`, which depends on `ttf-parser`. `fontdb` 0.24.0 (2026-07-29) no longer depends on `ttf-parser`, but `cosmic-text` 0.19.0 is the latest release and still asks for `^0.23` (checked 2026-11-30). So:
+
+- Task AX1 swaps the `exitium_assets` dependency (below). The ignore **stays**, with its reason and comment rewritten to say that only the render tree uses `ttf-parser`, through `cosmic-text` -> `fontdb`.
+- The ignore is removed by whichever PR first bumps `glyphon` or `cosmic-text` to a release that depends on `fontdb` 0.24 or newer. That is a render dependency bump, so it is the render lane's to do: it runs `cargo tree -i ttf-parser`, removes the entry when that prints nothing, and runs `cargo deny check`. `cargo deny` also warns about an ignore that matches no crate, so a stale entry shows up in CI after any later bump. Nothing blocks on it, because the advisory is "unmaintained", not a vulnerability, and it concerns only font files the project ships.
 
 Dev-dependencies: `criterion` (workspace) for assets, audio and scene. `exitium_cli` also needs no test crate (a fake-tool shim is a few lines).
 
@@ -950,6 +965,7 @@ Everything the implementation issues need from `Cargo.toml`, `Cargo.lock`, `deny
 - `crates/exitium_audio/Cargo.toml`: `[dependencies] exitium_core, kira`; `[dev-dependencies] criterion`; `[target.'cfg(target_arch = "wasm32")'.dev-dependencies] wasm-bindgen, web-sys (features Window, Document, Event, EventTarget, console)`. The audio example does not use `exitium_platform` (C1); on Windows it needs no window.
 - `deny.toml`: the `triple_buffer`-only `[[licenses.exceptions]]` entry ("Licence decision"). Intake runs `cargo deny check` and records the result. **Intake 1 writes no ADR:** the ADR is AD1 (#137), its own PR, and intake 1 is `Blocked by` it.
 - `xtask`: the wasm step also builds `--examples` for `exitium_assets` and `exitium_audio` (proposed, optional).
+- **`ttf-parser` is superseded by `skrifa` (#292).** The two lists above name `ttf-parser` because intake 1 (#156) merged with it. Task AX1 (below) replaces it in `[workspace.dependencies]` and in `crates/exitium_assets/Cargo.toml` before A3 uses it. A reader of the lists above should read `skrifa` 0.40.0 (`default-features = false`, `["std"]`) wherever they say `ttf-parser`.
 - **Intake 1's `## Footprint` lists `Hotspots: Cargo.toml, Cargo.lock, deny.toml`.** It does not list `docs/decisions/`; AD1 holds that directory.
 - **Hot reload changes almost no wiring.** It adds no crate edge, no crates.io dependency and no `Cargo.lock`, `deny.toml`, `xtask` or `NATIVE_ONLY` entry (D11, "Dependencies"). **The one change is the `web-sys` feature `RequestCache`** (for `RequestInit::set_cache`, the web `reload`), which is in the `crates/exitium_assets/Cargo.toml` list above: intake 1 adds it, so no hot reload issue edits a manifest. `watch.rs` is gated by `cfg(not(target_arch = "wasm32"))` inside `exitium_assets`, and the existing wasm step and the `--no-default-features` check cover it. The new reflected types (`AssetSettings`, `AssetChanged`, `ReloadAssets`, `SceneDiskChanges`, `SceneFileChanged` in the facade) use edges that are already listed.
 - **Intake 1 (#156) drops its "file-watch choice" dependency criterion.** Polling with std needs no dependency, so nothing is chosen there; the roadmap's `notify` candidate row is closed by D11.
@@ -1007,11 +1023,22 @@ Every issue states its Footprint in the full labelled form (`Edits`, `Governs`, 
   - [ ] `decode_png/2048` and `edge_bleed/2048` meet the budget.
   - [ ] An image over `max_image_dim` is `TooLarge` with the downscale hint.
 
-**A3. `feat(assets): WAV, Ogg Vorbis, font and text decoding`** (about 450 lines). Blocked by `<intake-1>`, A2.
+**AX1. `chore(deps): replace ttf-parser with skrifa in exitium_assets (RUSTSEC-2026-0192)`** (about 30 changed lines). Blocked by `<intake-1>` (merged, #293). An edge PR in the assets lane: it exists because intake 1 shipped `ttf-parser` and the swap edits the hotspot files `Cargo.toml` and `Cargo.lock`, so it must not share a PR with A3's code.
+- Footprint: Edits `Cargo.toml`, `Cargo.lock`, `crates/exitium_assets/Cargo.toml`, `deny.toml`; Governs none; Hotspots `Cargo.toml`, `Cargo.lock`, `deny.toml`; New crate edges none.
+- Replaces the `ttf-parser` entry in `[workspace.dependencies]` with `skrifa = { version = "0.40.0", default-features = false, features = ["std"] }` (with the one-line licence, wasm and why-not-std comment) and the `ttf-parser.workspace = true` line in `crates/exitium_assets/Cargo.toml` with `skrifa.workspace = true`. Rewrites the `RUSTSEC-2026-0192` entry in `deny.toml`: the comment and `reason` say that only the render tree reaches `ttf-parser` (`glyphon` -> `cosmic-text` -> `fontdb`) and that the entry goes when `cosmic-text` moves to `fontdb` 0.24 or newer ("Dependencies", "The `ttf-parser` advisory"). The entry itself stays.
+- Nothing uses either crate yet (A3 writes `validate_font`), so no Rust code changes.
+- Acceptance criteria:
+  - [ ] `cargo tree -p exitium_assets` shows `skrifa` 0.40.0 and no `ttf-parser`; `cargo tree -i ttf-parser` shows only `fontdb`, `cosmic-text`, `glyphon` and `exitium_render`.
+  - [ ] `Cargo.lock` gains and loses no package other than the `exitium_assets` dependency list (`ttf-parser` becomes `skrifa 0.40.0`); the PR body shows the `Cargo.lock` diff.
+  - [ ] `cargo deny check` passes, and `cargo xtask ci all` including the wasm32 build passes.
+  - [ ] The PR body records the licence (`MIT OR Apache-2.0`) and wasm32 support under Risk (new dependency).
+
+**A3. `feat(assets): WAV, Ogg Vorbis, font and text decoding`** (about 450 lines). Blocked by `<intake-1>`, A2, AX1.
 - Footprint: Edits `crates/exitium_assets/`; Governs none; Hotspots none; New crate edges none.
-- Adds `audio.rs` and `font.rs`: `decode_wav`, `decode_ogg`, `validate_font`, `decode_text`, limits, the small CC0 Ogg fixture and the OFL font fixture with licence files.
+- Adds `audio.rs` and `font.rs`: `decode_wav`, `decode_ogg`, `validate_font` (over `skrifa`, with the three rules of "Font validation"), `decode_text`, limits, the small CC0 Ogg fixture and the OFL font fixture with licence files.
 - Acceptance criteria:
   - [ ] Every depth and channel case, mono duplication, `Unsupported` and `TooLarge` cases, bad bytes for every decoder.
+  - [ ] `validate_font` accepts the OFL fixture and returns `Decode` for each case listed in "Font validation" (a `ttcf` collection, a text file, a truncation sweep, a zeroed `head`, `units_per_em` of 8 and of 16385, a zero glyph count).
   - [ ] `decode_wav/60s` and `decode_ogg/60s` meet the budget.
   - [ ] Fixture licence files are present; the PR body lists them under Risk (licensing).
 

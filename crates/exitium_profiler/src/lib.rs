@@ -36,9 +36,10 @@
 //!    v0.15.0 source tag.
 //! 2. Build with `exitium_profiler/tracy` on, call `init_tracy()` once at the
 //!    start of `main`, and call [`mark_frame`] once per rendered frame.
-//! 3. Run the program and click *Connect* in the viewer. The program appears
-//!    in the viewer's list of discovered clients; otherwise enter `127.0.0.1`.
-//!    The client listens on TCP port 8086 (set `TRACY_PORT` to change it).
+//! 3. Run the program and the viewer **on the same machine**, and click
+//!    *Connect* in the viewer. The program appears in the viewer's list of
+//!    discovered clients; otherwise enter `127.0.0.1`. The client listens on
+//!    `127.0.0.1`, TCP port 8086 (set `TRACY_PORT` to change it).
 //!
 //! The ignored smoke test in `tests/tracy_smoke.rs` follows these steps and
 //! lists what the viewer should show:
@@ -51,9 +52,11 @@
 //!   grows over a long session, and it sends that data when the viewer
 //!   connects. A program that exits before then loses its data unless
 //!   `TRACY_NO_EXIT=1` is set, which makes it wait for a viewer.
-//! - The client announces itself on the local network over UDP and accepts
-//!   any connection on its port, so anyone on the network can read the
-//!   profile. Use a `tracy` build on a trusted machine and never ship one.
+//! - The client is built with Tracy's `only-localhost` option. It listens on
+//!   `127.0.0.1` only and announces itself to viewers with a UDP broadcast to
+//!   `127.255.255.255`, so only a viewer on the same machine can find it or
+//!   connect, and the listener raises no firewall prompt. Any local process
+//!   can still connect and read the profile, so never ship a `tracy` build.
 //! - Context switches and CPU sampling need an administrator (Windows) or
 //!   root (Linux) process. Without them the viewer still shows every zone.
 //! - Every `tracing` span in the process reaches Tracy, including spans from

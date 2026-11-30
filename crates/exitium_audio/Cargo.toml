@@ -8,7 +8,19 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core and kira only (assets-scene-export.md, "Wiring for the
+# intake PRs"). The public API exposes no kira type (ADR-0006).
 [dependencies]
+exitium_core.workspace = true
+kira.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# The web build of the audio example (the gesture listener).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["Event", "EventTarget"] }
 
 [lints]
 workspace = true

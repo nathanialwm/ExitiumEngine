@@ -19,7 +19,7 @@ Runtime type info. One `#[derive(Reflect)]` feeds the inspector, serialization, 
 None, and no Miri module. Downcasting uses `std::any::Any`. Leaked `TypeInfo` for generics uses `Box::leak`.
 
 ## Dependencies
-`exitium_core` only, no external crates, no `serde`. Serializers walk reflection directly. The direction is `ecs`, `serial`, `data`, `script`, `mcp`, `editor` depend on reflect, never the reverse.
+`exitium_core` and `exitium_reflect_derive` (declared by intake 1, #156), no external crates, no `serde`; `criterion` is dev-only. Serializers walk reflection directly. The direction is `ecs`, `serial`, `data`, `script`, `mcp`, `editor` depend on reflect, never the reverse.
 
 ## wasm
 Must build for `wasm32-unknown-unknown`. The golden-vector tests run natively. A wasm run is an open question.

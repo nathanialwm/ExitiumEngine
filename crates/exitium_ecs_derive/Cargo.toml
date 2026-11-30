@@ -1,0 +1,22 @@
+[package]
+name = "exitium_ecs_derive"
+description = "Derive macros for exitium_ecs: Component, Resource and Event."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+proc-macro = true
+
+# No workspace dependency: generated code names `::exitium_ecs::Component` and
+# friends by absolute path (ecs-scheduler.md, item 15).
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true

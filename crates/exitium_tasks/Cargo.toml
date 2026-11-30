@@ -8,7 +8,14 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# No `profiling` or `reflect` feature yet: the edges to exitium_profiler and
+# exitium_reflect are Stage 1 tail edge PRs (#65 and the tasks edge PR), not
+# intake 1 (mvp-roadmap.md C5).
 [dependencies]
+exitium_core.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
 
 [lints]
 workspace = true

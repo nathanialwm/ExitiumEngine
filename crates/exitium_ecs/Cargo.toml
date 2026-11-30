@@ -8,7 +8,30 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Off by default. #65 adds "exitium_tasks/profiling" here when it adds the
+# tasks -> profiler edge (ecs-scheduler.md, "Intake wiring").
+profiling = ["exitium_profiler/profiling"]
+
 [dependencies]
+exitium_core.workspace = true
+exitium_ecs_derive.workspace = true
+exitium_profiler.workspace = true
+exitium_reflect.workspace = true
+exitium_tasks.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# Placeholder files until #51 and item 18 fill them: Cargo fails on a [[bench]]
+# with no file (ecs-scheduler.md, "Intake wiring").
+[[bench]]
+name = "ecs"
+harness = false
+
+[[bench]]
+name = "scheduler"
+harness = false
 
 [lints]
 workspace = true

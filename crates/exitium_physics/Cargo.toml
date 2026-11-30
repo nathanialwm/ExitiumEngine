@@ -8,7 +8,14 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core and rapier2d only (physics-2d.md, "Intake wiring").
+# The `[[bench]]` stanzas come with the issues that add the bench files.
 [dependencies]
+exitium_core.workspace = true
+rapier2d.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
 
 [lints]
 workspace = true

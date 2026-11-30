@@ -8,7 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Intake 1 adds only the ECS edge (ecs-scheduler.md, "Intake wiring"). Intake 2
+# adds the other runtime crates.
 [dependencies]
+exitium_ecs.workspace = true
 
 [lints]
 workspace = true

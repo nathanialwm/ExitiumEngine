@@ -8,7 +8,20 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Stage 1: exitium_core and taffy only (ui-mvp.md, "Wiring"). The ecs, app,
+# reflect and command edges arrive with intake 2.
 [dependencies]
+exitium_core.workspace = true
+taffy.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# A placeholder file until the first UI benchmark fills it: Cargo fails on a
+# [[bench]] with no file.
+[[bench]]
+name = "ui"
+harness = false
 
 [lints]
 workspace = true

@@ -9,6 +9,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+exitium_core.workspace = true
+exitium_reflect_derive.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
 
 [lints]
 workspace = true

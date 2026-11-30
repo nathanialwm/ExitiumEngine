@@ -1,0 +1,5 @@
+//! Text benchmarks (I9), per the Performance table of
+//! `docs/specs/render-v1.md`. An empty placeholder until I9: intake 1 declares
+//! the `[[bench]]` target so no render issue edits the manifest.
+
+fn main() {}
